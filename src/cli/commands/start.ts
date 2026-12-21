@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import open from "open";
 
 import { createServer } from "../../server/createServer";
+import { closeMarkdownPreview } from "../../server/services/markdownPreviewService";
 import { findRepoRoot } from "../../server/services/repoLocator";
 
 function resolvePort(value?: string): number {
@@ -51,6 +52,7 @@ export function registerStartCommand(cli: CAC) {
 
       await new Promise<void>((resolve) => {
         const shutdown = () => {
+          closeMarkdownPreview();
           server.close(() => {
             process.off("SIGINT", shutdown);
             process.off("SIGTERM", shutdown);

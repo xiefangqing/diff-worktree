@@ -1,25 +1,48 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
+  clearComments,
+  createComment,
+  deleteComment,
   deleteLocalBranch,
   getBranches,
+  getComments,
   getDiffFile,
   getDiffTree,
   getRepoSummary,
+  getSummaries,
+  getWorkspaceFile,
+  getWorkspaceFiles,
+  previewMarkdown,
   refreshRepo,
   saveWorkspaceFile,
   setReviewState,
+  updateComment,
   updateLocalBranch,
   useRemoteVersion,
 } from "./api/client";
 import { BranchPane } from "./components/BranchPane";
+import { CommentPanel } from "./components/CommentPanel";
 import { DiffTreePane } from "./components/DiffTreePane";
 import { DiffViewerPane } from "./components/DiffViewerPane";
-import type { BranchStatus, DiffFilePayload, DiffTreeNode, RepoSummary } from "./types";
+import type { JumpTarget } from "./components/DiffViewerPane";
+import { QuickOpenModal } from "./components/QuickOpenModal";
+import type {
+  BranchStatus,
+  CommentScope,
+  DiffFilePayload,
+  DiffTreeNode,
+  FileSummaryEntry,
+  RepoSummary,
+  ReviewComment,
+  WorkspaceFilePayload,
+} from "./types";
+import { countUnresolvedByFile } from "./utils/comments";
 import { DEFAULT_HIGHLIGHT_FILE_PATTERNS } from "./utils/highlightPatterns";
 
 const SESSION_SELECTED_BRANCH_KEY = "diff-worktree:selected-branch";
 const SESSION_SELECTED_FILE_KEY = "diff-worktree:selected-file";
+const LOCAL_BRANCH_PANE_OPEN_KEY = "diff-worktree:branch-pane-open";
 const LOCAL_SHOW_WHOLE_FILE_KEY = "diff-worktree:show-whole-file";
 const LOCAL_HIGHLIGHT_FILES_ENABLED_KEY = "diff-worktree:highlight-files-enabled";
 const LOCAL_HIGHLIGHT_FILE_PATTERNS_KEY = "diff-worktree:highlight-file-patterns";
@@ -176,6 +199,61 @@ function hasNode(nodes: DiffTreeNode[], targetPath: string | undefined): boolean
   return false;
 }
 
+function collectFilePaths(nodes: DiffTreeNode[], acc = new Set<string>()): Set<string> {
+  for (const node of nodes) {
+    if (node.type === "file") {
+      acc.add(node.path);
+    } else {
+      collectFilePaths(node.children ?? [], acc);
+    }
+  }
+
+  return acc;
+}
+
+function findFileReviewHash(nodes: DiffTreeNode[], targetPath: string | undefined): string | undefined {
+  if (!targetPath) {
+    return undefined;
+  }
+
+  for (const node of nodes) {
+    if (node.type === "file" && node.path === targetPath) {
+      return node.reviewHash;
+    }
+
+    if (node.type === "directory") {
+      const nested = findFileReviewHash(node.children ?? [], targetPath);
+      if (nested) {
+        return nested;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+function collectPendingSummaryPaths(
+  nodes: DiffTreeNode[],
+  summaries: Record<string, FileSummaryEntry>,
+  acc: string[] = [],
+): string[] {
+  for (const node of nodes) {
+    if (node.type === "file") {
+      const cached = summaries[node.path];
+      const isOutdated = Boolean(
+        cached?.reviewHash && node.reviewHash && cached.reviewHash !== node.reviewHash,
+      );
+      if (!cached || isOutdated) {
+        acc.push(node.path);
+      }
+    } else {
+      collectPendingSummaryPaths(node.children ?? [], summaries, acc);
+    }
+  }
+
+  return acc;
+}
+
 // The tree keys each checkbox on reviewHash, so re-targeting the saved file's node is enough to drop
 // a stale "reviewed" tick; refetching the tree instead would blank the open editor.
 function applyReviewHash(
@@ -208,6 +286,7 @@ export function App() {
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [treeReloadNonce, setTreeReloadNonce] = useState(0);
   const [loadedTreeKey, setLoadedTreeKey] = useState<string>();
+  const [branchPaneOpen, setBranchPaneOpen] = useState(() => readLocalBoolean(LOCAL_BRANCH_PANE_OPEN_KEY, false));
   const [showWholeFile, setShowWholeFile] = useState(() => readLocalBoolean(LOCAL_SHOW_WHOLE_FILE_KEY));
   const [highlightFilesEnabled, setHighlightFilesEnabled] = useState(() =>
     readLocalBoolean(
@@ -221,6 +300,30 @@ export function App() {
   const [draftContent, setDraftContent] = useState("");
   const [persistedContent, setPersistedContent] = useState("");
   const [draftVersion, setDraftVersion] = useState(0);
+  const [comments, setComments] = useState<ReviewComment[]>([]);
+  const [fileSummaries, setFileSummaries] = useState<Record<string, FileSummaryEntry>>({});
+  const [summariesRefreshing, setSummariesRefreshing] = useState(false);
+  const [commentPanelOpen, setCommentPanelOpen] = useState(false);
+  const [focusedCommentId, setFocusedCommentId] = useState<string>();
+  const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
+  const [quickOpenOpen, setQuickOpenOpen] = useState(false);
+  const [workspaceFiles, setWorkspaceFiles] = useState<string[] | null>(null);
+  const [workspaceFilesLoading, setWorkspaceFilesLoading] = useState(false);
+  const [workspaceFilesError, setWorkspaceFilesError] = useState<string>();
+  const [viewingWorkspacePath, setViewingWorkspacePath] = useState<string>();
+  const [workspaceFile, setWorkspaceFile] = useState<WorkspaceFilePayload | null>(null);
+  const [workspaceFileLoading, setWorkspaceFileLoading] = useState(false);
+
+  const unresolvedCommentCounts = useMemo(() => countUnresolvedByFile(comments), [comments]);
+  const changedFilePaths = useMemo(() => collectFilePaths(diffTree), [diffTree]);
+  const currentFileReviewHash = useMemo(
+    () => findFileReviewHash(diffTree, selectedFilePath) ?? diffFile?.reviewHash,
+    [diffTree, selectedFilePath, diffFile?.reviewHash],
+  );
+  const pendingSummaryPaths = useMemo(
+    () => collectPendingSummaryPaths(diffTree, fileSummaries),
+    [diffTree, fileSummaries],
+  );
 
   const selectedBranchRef = useRef<string | undefined>(undefined);
   const selectedTreePathRef = useRef<string | undefined>(undefined);
@@ -228,6 +331,7 @@ export function App() {
   const draftContentRef = useRef("");
   const persistedContentRef = useRef("");
   const draftVersionRef = useRef(0);
+  const commentPanelDismissedRef = useRef(false);
 
   selectedBranchRef.current = selectedBranch;
   selectedTreePathRef.current = selectedTreePath;
@@ -312,6 +416,39 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+
+    async function loadCommentsAndSummaries() {
+      try {
+        const [commentsPayload, summariesPayload] = await Promise.all([
+          getComments(),
+          getSummaries(),
+        ]);
+        if (!cancelled) {
+          setComments(commentsPayload.comments);
+          setFileSummaries(summariesPayload.summaries);
+          if (
+            !commentPanelDismissedRef.current &&
+            commentsPayload.comments.some((item) => !item.resolved)
+          ) {
+            setCommentPanelOpen(true);
+          }
+        }
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : "Failed to load review annotations.");
+        }
+      }
+    }
+
+    void loadCommentsAndSummaries();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshNonce]);
+
+  useEffect(() => {
     if (branchesLoading || localBranches.length === 0) {
       return;
     }
@@ -335,6 +472,10 @@ export function App() {
   useEffect(() => {
     writeSessionValue(SESSION_SELECTED_FILE_KEY, selectedFilePath);
   }, [selectedFilePath]);
+
+  useEffect(() => {
+    writeLocalBoolean(LOCAL_BRANCH_PANE_OPEN_KEY, branchPaneOpen);
+  }, [branchPaneOpen]);
 
   useEffect(() => {
     writeLocalBoolean(LOCAL_SHOW_WHOLE_FILE_KEY, showWholeFile);
@@ -502,11 +643,94 @@ export function App() {
     };
   }, [draftContent, draftVersion, persistedContent, selectedBranch, selectedFilePath]);
 
+  useEffect(() => {
+    if (!viewingWorkspacePath) {
+      setWorkspaceFile(null);
+      setWorkspaceFileLoading(false);
+      return;
+    }
+
+    const activePath = viewingWorkspacePath;
+    let cancelled = false;
+
+    setWorkspaceFile(null);
+    setWorkspaceFileLoading(true);
+
+    async function loadWorkspaceFile() {
+      try {
+        const payload = await getWorkspaceFile(activePath);
+        if (!cancelled) {
+          setWorkspaceFile(payload);
+          setError(undefined);
+        }
+      } catch (loadError) {
+        if (!cancelled) {
+          setViewingWorkspacePath(undefined);
+          setError(loadError instanceof Error ? loadError.message : "Failed to load workspace file.");
+        }
+      } finally {
+        if (!cancelled) {
+          setWorkspaceFileLoading(false);
+        }
+      }
+    }
+
+    void loadWorkspaceFile();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [viewingWorkspacePath, refreshNonce]);
+
+  async function handleOpenQuickOpen() {
+    setQuickOpenOpen(true);
+
+    if (workspaceFiles !== null || workspaceFilesLoading) {
+      return;
+    }
+
+    setWorkspaceFilesLoading(true);
+    setWorkspaceFilesError(undefined);
+    try {
+      const files = await getWorkspaceFiles();
+      setWorkspaceFiles(files);
+    } catch (loadError) {
+      setWorkspaceFilesError(
+        loadError instanceof Error ? loadError.message : "Failed to list workspace files.",
+      );
+    } finally {
+      setWorkspaceFilesLoading(false);
+    }
+  }
+
+  const openQuickOpenRef = useRef(handleOpenQuickOpen);
+  openQuickOpenRef.current = handleOpenQuickOpen;
+
+  useEffect(() => {
+    function handleGlobalKeyDown(event: KeyboardEvent) {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "p"
+      ) {
+        event.preventDefault();
+        void openQuickOpenRef.current();
+      }
+    }
+
+    window.addEventListener("keydown", handleGlobalKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleGlobalKeyDown);
+    };
+  }, []);
+
   async function handleRefresh() {
     setRefreshing(true);
 
     try {
       applyBranchLists(await refreshRepo());
+      setWorkspaceFiles(null);
       setRefreshNonce((current) => current + 1);
       setError(undefined);
     } catch (refreshError) {
@@ -585,12 +809,45 @@ export function App() {
     }
   }
 
+  function handleSelectBranch(branchName: string) {
+    setViewingWorkspacePath(undefined);
+    setWorkspaceFile(null);
+    setSelectedBranch(branchName);
+  }
+
+  function handleSelectFile(filePath: string) {
+    setViewingWorkspacePath(undefined);
+    setWorkspaceFile(null);
+    setSelectedFilePath(filePath);
+  }
+
   function handleSelectTreeItem(node: DiffTreeNode) {
     setSelectedTreePath(node.path);
 
     if (node.type === "file") {
+      setViewingWorkspacePath(undefined);
+      setWorkspaceFile(null);
       setSelectedFilePath(node.path);
     }
+  }
+
+  function handleQuickOpenSelect(filePath: string) {
+    setQuickOpenOpen(false);
+
+    if (changedFilePaths.has(filePath)) {
+      setViewingWorkspacePath(undefined);
+      setWorkspaceFile(null);
+      setSelectedTreePath(filePath);
+      setSelectedFilePath(filePath);
+      return;
+    }
+
+    setViewingWorkspacePath(filePath);
+  }
+
+  function handleCloseWorkspaceFile() {
+    setViewingWorkspacePath(undefined);
+    setWorkspaceFile(null);
   }
 
   function handleDraftChange(next: string) {
@@ -602,47 +859,282 @@ export function App() {
     setShowWholeFile((current) => !current);
   }
 
+  async function handleCreateComment(payload: {
+    scope: CommentScope;
+    path?: string;
+    startLine?: number;
+    endLine?: number;
+    anchor?: string;
+    body: string;
+  }) {
+    try {
+      const response = await createComment({
+        ...payload,
+        baseBranch: selectedBranch,
+      });
+      setComments((current) => [...current, response.comment]);
+      setFocusedCommentId(response.comment.id);
+      setCommentPanelOpen(true);
+      setError(undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create comment.");
+      throw err;
+    }
+  }
+
+  async function handleUpdateComment(id: string, body: string) {
+    try {
+      const response = await updateComment(id, { body });
+      setComments((current) =>
+        current.map((item) => (item.id === id ? response.comment : item)),
+      );
+      setError(undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update comment.");
+      throw err;
+    }
+  }
+
+  async function handleToggleCommentResolved(comment: ReviewComment) {
+    try {
+      const response = await updateComment(comment.id, { resolved: !comment.resolved });
+      setComments((current) =>
+        current.map((item) => (item.id === comment.id ? response.comment : item)),
+      );
+      setError(undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update comment status.");
+    }
+  }
+
+  async function handleDeleteComment(id: string) {
+    try {
+      await deleteComment(id);
+      setComments((current) => current.filter((item) => item.id !== id));
+      setError(undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete comment.");
+    }
+  }
+
+  async function handleClearComments() {
+    if (comments.length === 0) {
+      return;
+    }
+
+    if (!window.confirm(`Clear all ${comments.length} comments on this branch?`)) {
+      return;
+    }
+
+    try {
+      await clearComments();
+      setComments([]);
+      setFocusedCommentId(undefined);
+      setError(undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to clear comments.");
+    }
+  }
+
+  function handleFocusComment(commentId: string) {
+    setFocusedCommentId(commentId);
+    setCommentPanelOpen(true);
+  }
+
+  function handleJumpToComment(comment: ReviewComment, resolvedStartLine?: number) {
+    setFocusedCommentId(comment.id);
+
+    if (comment.path) {
+      if (!changedFilePaths.has(comment.path)) {
+        setViewingWorkspacePath(comment.path);
+        return;
+      }
+
+      setViewingWorkspacePath(undefined);
+      setWorkspaceFile(null);
+      setSelectedTreePath(comment.path);
+      setSelectedFilePath(comment.path);
+    }
+
+    const targetLine = resolvedStartLine ?? comment.startLine;
+    if (comment.scope === "line" && targetLine !== undefined) {
+      setJumpTarget((current) => ({
+        path: comment.path,
+        lineNumber: targetLine,
+        nonce: (current?.nonce ?? 0) + 1,
+      }));
+    }
+  }
+
+  async function handleCopyPrompt(promptText: string): Promise<boolean> {
+    if (!navigator.clipboard) {
+      return false;
+    }
+
+    try {
+      await navigator.clipboard.writeText(promptText);
+      setError(undefined);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function handleRefreshSummaries() {
+    setSummariesRefreshing(true);
+
+    try {
+      const payload = await getSummaries();
+      setFileSummaries(payload.summaries);
+      setError(undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to refresh file summaries.");
+    } finally {
+      setSummariesRefreshing(false);
+    }
+  }
+
+  async function handlePreviewMarkdown(filePath: string) {
+    try {
+      if (selectedBranch && selectedFilePath === filePath && draftContent !== persistedContent) {
+        const activeBranch = selectedBranch;
+        const activeFilePath = filePath;
+        const activeDraftVersion = draftVersion;
+        const activeDraftContent = draftContent;
+        const saved = await saveWorkspaceFile(activeBranch, activeFilePath, activeDraftContent);
+
+        if (
+          selectedBranchRef.current === activeBranch &&
+          selectedFilePathRef.current === activeFilePath &&
+          draftVersionRef.current === activeDraftVersion
+        ) {
+          setPersistedContent(activeDraftContent);
+        }
+        if (selectedBranchRef.current === activeBranch) {
+          setDiffTree((current) => applyReviewHash(current, activeFilePath, saved.reviewHash));
+        }
+      }
+
+      await previewMarkdown({ path: filePath });
+      setError(undefined);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to preview Markdown file.");
+    }
+  }
+
+  function handleCloseCommentPanel() {
+    commentPanelDismissedRef.current = true;
+    setCommentPanelOpen(false);
+  }
+
+  function handleToggleCommentPanel() {
+    setCommentPanelOpen((current) => {
+      const next = !current;
+      commentPanelDismissedRef.current = !next;
+      return next;
+    });
+  }
+
+  const activeCommentFilePath = viewingWorkspacePath ?? selectedFilePath;
+  let activeCommentFileContent: string | undefined = draftContent;
+  if (viewingWorkspacePath) {
+    activeCommentFileContent =
+      workspaceFile?.path === viewingWorkspacePath ? workspaceFile.content : undefined;
+  }
+
   return (
-    <main className="app-shell">
-      <BranchPane
-        defaultHighlightFilePatterns={DEFAULT_HIGHLIGHT_FILE_PATTERNS}
-        highlightFilePatterns={highlightFilePatterns}
-        highlightFilesEnabled={highlightFilesEnabled}
-        localBranches={localBranches}
-        homeDir={summary?.homeDir}
-        loading={branchesLoading}
-        onDeleteLocalBranch={handleDeleteLocalBranch}
-        onHighlightFilePatternsChange={setHighlightFilePatterns}
-        onHighlightFilesEnabledChange={setHighlightFilesEnabled}
-        onRefresh={handleRefresh}
-        onSelectBranch={setSelectedBranch}
-        onUpdateLocalBranch={handleUpdateLocalBranch}
-        refreshing={refreshing}
-        repoRoot={summary?.repoRoot}
-        selectedBranch={selectedBranch}
-      />
+    <main
+      className={`app-shell${branchPaneOpen ? " app-shell-with-branches" : ""}${commentPanelOpen ? " app-shell-with-comments" : ""}`}
+    >
+      {branchPaneOpen ? (
+        <BranchPane
+          localBranches={localBranches}
+          homeDir={summary?.homeDir}
+          loading={branchesLoading}
+          onClose={() => setBranchPaneOpen(false)}
+          onDeleteLocalBranch={handleDeleteLocalBranch}
+          onSelectBranch={handleSelectBranch}
+          onUpdateLocalBranch={handleUpdateLocalBranch}
+          repoRoot={summary?.repoRoot}
+          selectedBranch={selectedBranch}
+        />
+      ) : null}
       <DiffTreePane
+        branchPaneOpen={branchPaneOpen}
+        defaultHighlightFilePatterns={DEFAULT_HIGHLIGHT_FILE_PATTERNS}
         highlightFilePatterns={highlightFilePatterns}
         highlightFilesEnabled={highlightFilesEnabled}
         loading={treeLoading}
         nodes={diffTree}
         onCopyAbsolutePath={handleCopyAbsolutePath}
-        onSelectFile={setSelectedFilePath}
+        onHighlightFilePatternsChange={setHighlightFilePatterns}
+        onHighlightFilesEnabledChange={setHighlightFilesEnabled}
+        onOpenQuickOpen={() => void handleOpenQuickOpen()}
+        onRefresh={handleRefresh}
+        onSelectFile={handleSelectFile}
         onSelectItem={handleSelectTreeItem}
+        onToggleBranchPane={() => setBranchPaneOpen((current) => !current)}
         onToggleReview={handleToggleReview}
         onUseRemote={handleUseRemote}
+        refreshDisabled={branchesLoading || refreshing}
+        refreshing={refreshing}
+        repoRoot={summary?.repoRoot}
         selectedBranch={selectedBranch}
-        selectedPath={selectedTreePath}
-        selectedFilePath={selectedFilePath}
+        selectedPath={viewingWorkspacePath ? undefined : selectedTreePath}
+        selectedFilePath={viewingWorkspacePath ? undefined : selectedFilePath}
+        unresolvedCommentCounts={unresolvedCommentCounts}
       />
       <DiffViewerPane
+        commentPanelOpen={commentPanelOpen}
+        comments={comments}
+        currentReviewHash={currentFileReviewHash}
         diffFile={diffFile}
         draftContent={draftContent}
+        fileSummary={selectedFilePath ? fileSummaries[selectedFilePath] : undefined}
+        focusedCommentId={focusedCommentId}
+        jumpTarget={jumpTarget}
         loading={diffLoading || treeLoading}
+        onCloseWorkspaceFile={handleCloseWorkspaceFile}
+        onCopyAbsolutePath={handleCopyAbsolutePath}
+        onCreateComment={handleCreateComment}
         onDraftChange={handleDraftChange}
+        onFocusComment={handleFocusComment}
+        onPreviewMarkdown={handlePreviewMarkdown}
+        onRefreshSummaries={handleRefreshSummaries}
+        onToggleCommentPanel={handleToggleCommentPanel}
         onToggleShowWholeFile={handleToggleShowWholeFile}
+        pendingSummaryPaths={pendingSummaryPaths}
         selectedBranch={selectedBranch}
         showWholeFile={showWholeFile}
+        summariesRefreshing={summariesRefreshing}
+        workspaceFile={workspaceFile}
+        workspaceFileLoading={workspaceFileLoading}
+      />
+      {commentPanelOpen ? (
+        <CommentPanel
+          comments={comments}
+          currentBranch={summary?.currentBranch}
+          currentFileContent={activeCommentFileContent}
+          focusedCommentId={focusedCommentId}
+          onClearComments={handleClearComments}
+          onClose={handleCloseCommentPanel}
+          onCopyPrompt={handleCopyPrompt}
+          onCreateComment={handleCreateComment}
+          onDeleteComment={handleDeleteComment}
+          onJumpToComment={handleJumpToComment}
+          onToggleResolved={handleToggleCommentResolved}
+          onUpdateComment={handleUpdateComment}
+          selectedFilePath={activeCommentFilePath}
+        />
+      ) : null}
+      <QuickOpenModal
+        changedPaths={changedFilePaths}
+        error={workspaceFilesError}
+        files={workspaceFiles ?? []}
+        loading={workspaceFilesLoading}
+        onClose={() => setQuickOpenOpen(false)}
+        onSelectFile={handleQuickOpenSelect}
+        open={quickOpenOpen}
       />
       {error ? <div className="global-error">{error}</div> : null}
     </main>

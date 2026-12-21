@@ -3,11 +3,14 @@ import type { Express } from "express";
 
 import { registerBranchActionsRoute } from "./routes/branchActions";
 import { registerBranchesRoute } from "./routes/branches";
+import { registerCommentsRoute } from "./routes/comments";
 import { registerDiffFileRoute } from "./routes/diffFile";
 import { registerDiffTreeRoute } from "./routes/diffTree";
+import { registerMarkdownPreviewRoute } from "./routes/markdownPreview";
 import { registerRefreshRoute } from "./routes/refresh";
 import { registerRepoSummaryRoute } from "./routes/repoSummary";
 import { registerReviewRoute } from "./routes/review";
+import { registerSummariesRoute } from "./routes/summaries";
 import { registerUseRemoteRoute } from "./routes/useRemote";
 import { registerWorkspaceFileRoute } from "./routes/workspaceFile";
 import { resolveFrontendDistPath } from "./frontendAssets";
@@ -34,8 +37,11 @@ export function createServer(context: ServerContext): Express {
   registerBranchActionsRoute(app, context.repoRoot);
   registerDiffTreeRoute(app, context.repoRoot);
   registerDiffFileRoute(app, context.repoRoot);
+  registerMarkdownPreviewRoute(app, context.repoRoot);
   registerWorkspaceFileRoute(app, context.repoRoot);
   registerReviewRoute(app, context.repoRoot);
+  registerCommentsRoute(app, context.repoRoot);
+  registerSummariesRoute(app, context.repoRoot);
   registerUseRemoteRoute(app, context.repoRoot);
   registerRefreshRoute(app, context.repoRoot);
 

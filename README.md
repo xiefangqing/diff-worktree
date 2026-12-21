@@ -2,43 +2,39 @@
 
 [中文文档](README.zh-CN.md)
 
-`diff-worktree` is a CLI-launched local Git worktree review tool. It starts a local web UI for the current repository and lets you compare your workspace against a selected local branch, review files before committing, mark files as reviewed, and quickly discard changes you do not want to keep.
+`diff-worktree` is a CLI-launched local Git worktree review tool. It starts a local web UI for the current repository so you can compare your workspace against a selected local branch, edit files inline, leave structured review comments, cache per-file change summaries, and inspect any repository file before committing.
 
 ![diff-worktree UI](docs/images/diff-worktree-ui.png)
 
 ## Features
 
-- Local branch list: shows local branches, the current branch, upstream status, and ahead/behind counts.
-- Workspace change tree: groups added, modified, deleted, and renamed files by directory.
-- Side-by-side diff: compares the selected branch on the left with your local workspace on the right, rendered with Monaco Editor.
-- Direct workspace editing: edits in the right-side editor are saved back to local files automatically.
-- Review progress: mark files as reviewed; review state is invalidated when file content changes.
-- File highlight rules: configure glob patterns to highlight files such as tests or specific directories.
-- Use target version: right-click a file in the change tree and choose `Use Remote` to replace the workspace file with the selected branch version.
-- Branch actions: refresh repository state, fast-forward local branches when possible, and delete non-current local branches.
+- **Collapsible branch panel**: shows local branches, the current branch, upstream status, and ahead/behind counts; supports refreshing repository state, fast-forwarding updatable local branches, and deleting non-current local branches. Collapsed by default and toggleable from the diff tree header.
+- **Workspace change tree**: groups added, modified, deleted, and renamed files by directory, shows per-file unresolved comment badges, and supports copying absolute paths or reverting a file with `Use Remote`.
+- **Side-by-side diff & inline editing**: compares the selected branch on the left with your local workspace on the right in Monaco Editor, with change navigation, fold/unfold toggle, and automatic save back to local files.
+- **Review progress**: mark files as reviewed; the reviewed state automatically invalidates when file content changes.
+- **File highlight rules**: highlight important files with glob or directory patterns (defaults to `CLAUDE.md`, `AGENTS.md`, `docs/`), supporting `./` and repo-root-prefixed paths.
+- **Quick open any file (`Ctrl+P` / `Cmd+P`)**: fuzzy-search all non-ignored repository files and preview unchanged files in a read-only Monaco Editor, or jump straight to the diff for changed files.
+- **Structured review comments**: add line, multi-line selection, file-level, and overall review comments with anchor-based relocation after edits, resolve/reopen workflow, and one-click `Copy Prompt` export for AI coding agents. Persisted per repository and branch.
+- **Cached file change summaries (`Alt+S`)**: display cached per-file change summaries with automatic staleness detection via review hash, plus single-file and batch AI prompt generation and CLI import.
+- **Markdown preview**: click `Preview` on any non-deleted `.md` file (in diff or read-only mode) to save pending edits and launch `@xiefangqing/md-preview` locally; preview processes are cleaned up when the server exits.
 
 ## Usage
 
-Run this inside a Git repository:
+Run inside a Git repository to start the local web UI:
 
 ```sh
 npx @xiefangqing/diff-worktree
 ```
 
-The command prints the local URL and opens the browser by default.
-
-You can also pass a repository path:
+The command prints the local URL and opens the browser by default. You can also pass a repository path or options:
 
 ```sh
 npx @xiefangqing/diff-worktree /path/to/repo
-```
-
-Common options:
-
-```sh
 npx @xiefangqing/diff-worktree --port 3000
 npx @xiefangqing/diff-worktree --no-open
 ```
+
+### Start options
 
 | Option | Description |
 | --- | --- |
@@ -46,13 +42,58 @@ npx @xiefangqing/diff-worktree --no-open
 | `--port <port>` | Local web server port. Defaults to an automatically selected available port. |
 | `--no-open` | Do not open the browser after startup. |
 
+### CLI subcommands
+
+Read saved review comments for the current branch:
+
+```sh
+diff-worktree comments [cwd]
+diff-worktree comments --all
+diff-worktree comments --json
+```
+
+| Option | Description |
+| --- | --- |
+| `--all` | Include resolved comments (unresolved only by default). |
+| `--json` | Output comments as JSON. |
+
+Read, write, batch-import, or clear cached file change summaries for the current branch:
+
+```sh
+diff-worktree summary [cwd]
+diff-worktree summary --set "src/app.ts" --base "main" --text "Summary text"
+diff-worktree summary --file summaries.json --base "main"
+diff-worktree summary --clear "src/app.ts"
+diff-worktree summary --clear
+```
+
+| Option | Description |
+| --- | --- |
+| `--set <path>` | File path to save a summary for (used with `--text`). |
+| `--text <summary>` | Summary text for `--set`. |
+| `--file <jsonPath>` | Batch import summaries from a JSON object (`{ "<path>": "<summary>" }`) or array (`[{ path, summary, baseBranch? }]`). |
+| `--base <branch>` | Base branch used to compute `reviewHash` (defaults to the current branch). |
+| `--clear [path]` | Clear the cached summary for one file, or all summaries on the current branch when omitted. |
+| `--json` | Output summaries as JSON. |
+
+> Comments, summaries, and reviewed states are persisted under `$XDG_CONFIG_HOME/diff-workspace/` (or `~/.config/diff-workspace/`).
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+P` / `Cmd+P` | Open quick file search across the repository |
+| `Alt+S` | Toggle cached change summary banner for the active diff file |
+| `Ctrl+Enter` / `Cmd+Enter` | Submit new or edited review comment |
+| `Esc` | Close quick open modal or cancel comment editor |
+
 ## Workflow
 
-1. Select a local branch in the left panel as the comparison target.
-2. Review the workspace changes relative to that branch in the middle panel.
-3. Select a file to open a side-by-side diff in the right panel.
-4. Edit the right side to write changes directly back to the workspace file.
-5. Mark files as reviewed and track progress at the top of the change tree.
+1. Optionally expand the `Target` panel from the top-left icon in the diff tree to choose a comparison branch.
+2. Browse workspace changes in the diff tree, or press `Ctrl+P` / `Cmd+P` to inspect any unchanged file in read-only mode.
+3. Review the side-by-side diff, edit the right side to save directly to disk, or click `Preview` on Markdown files.
+4. Click line numbers or select lines on the right side to leave review comments, then use `Copy Prompt` or `diff-worktree comments` to hand unresolved feedback to an AI assistant.
+5. Press `Alt+S` to view or generate cached file summaries, and check off files as reviewed in the tree.
 
 ## Local Development
 

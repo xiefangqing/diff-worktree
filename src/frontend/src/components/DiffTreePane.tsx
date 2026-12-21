@@ -1,21 +1,32 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, MutableRefObject } from "react";
-import { ChevronRight, File } from "lucide-react";
+import { ChevronRight, File, PanelLeftOpen, RefreshCw, Search, Settings2, X } from "lucide-react";
 
 import type { DiffTreeNode } from "../types";
-import { matchesHighlightPattern } from "../utils/highlightPatterns";
+import { formatPatternText, matchesHighlightPattern, parsePatternText } from "../utils/highlightPatterns";
 
 interface DiffTreePaneProps {
+  branchPaneOpen?: boolean;
+  defaultHighlightFilePatterns?: string[];
   highlightFilePatterns?: string[];
   highlightFilesEnabled?: boolean;
   nodes: DiffTreeNode[];
   loading: boolean;
+  refreshDisabled?: boolean;
+  refreshing?: boolean;
+  repoRoot?: string;
   selectedPath?: string;
   selectedFilePath?: string;
   selectedBranch?: string;
+  unresolvedCommentCounts?: Record<string, number>;
   onCopyAbsolutePath?: (filePath: string) => void;
+  onHighlightFilePatternsChange?: (patterns: string[]) => void;
+  onHighlightFilesEnabledChange?: (highlight: boolean) => void;
+  onOpenQuickOpen?: () => void;
+  onRefresh?: () => void;
   onSelectFile: (filePath: string) => void;
   onSelectItem?: (node: DiffTreeNode) => void;
+  onToggleBranchPane?: () => void;
   onUseRemote?: (filePath: string) => void;
   onToggleReview?: (node: DiffTreeNode, reviewed: boolean) => void;
 }
@@ -168,7 +179,7 @@ function flattenVisibleNodes(
 }
 
 function focusItem(
-  refs: MutableRefObject<Map<string, HTMLButtonElement>>,
+  refs: MutableRefObject<Map<string, HTMLElement>>,
   path: string | undefined,
 ) {
   if (!path) {
@@ -182,30 +193,55 @@ function focusItem(
 }
 
 export function DiffTreePane({
+  branchPaneOpen = false,
+  defaultHighlightFilePatterns = [],
   highlightFilePatterns = [],
   highlightFilesEnabled = false,
   nodes,
   loading,
+  refreshDisabled = false,
+  refreshing = false,
+  repoRoot,
   selectedPath,
   selectedFilePath,
   selectedBranch,
+  unresolvedCommentCounts = {},
   onCopyAbsolutePath,
+  onHighlightFilePatternsChange,
+  onHighlightFilesEnabledChange,
+  onOpenQuickOpen,
+  onRefresh,
   onSelectFile,
   onSelectItem,
+  onToggleBranchPane,
   onUseRemote,
   onToggleReview,
 }: DiffTreePaneProps) {
   const [collapsedPaths, setCollapsedPaths] = useState<Set<string>>(new Set());
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [highlightSettingsOpen, setHighlightSettingsOpen] = useState(false);
+  const [patternText, setPatternText] = useState(() => formatPatternText(highlightFilePatterns));
   // Keyed by reviewHash so an optimistic toggle survives tree reloads, yet
   // stops applying once a file's content (and thus its hash) changes.
   const [reviewOverrides, setReviewOverrides] = useState<Map<string, boolean>>(new Map());
-  const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+  const itemRefs = useRef(new Map<string, HTMLElement>());
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const activePath = selectedPath ?? selectedFilePath;
   const visibleNodes = flattenVisibleNodes(nodes, collapsedPaths);
   const reviewableFiles = collectReviewableFiles(nodes);
-  const branchHeaderLabel = selectedBranch ? `${selectedBranch} vs workspace` : "no branch";
+
+  useEffect(() => {
+    // Only resync from props on external changes (e.g. reset). Avoid reformatting
+    // the textarea while the user is mid-edit, which would strip a just-typed
+    // trailing comma before they can type the next pattern.
+    setPatternText((current) => {
+      const currentPatterns = parsePatternText(current);
+      const sameAsProps =
+        currentPatterns.length === highlightFilePatterns.length &&
+        currentPatterns.every((pattern, index) => pattern === highlightFilePatterns[index]);
+      return sameAsProps ? current : formatPatternText(highlightFilePatterns);
+    });
+  }, [highlightFilePatterns]);
 
   function isReviewed(node: DiffTreeNode) {
     if (!node.reviewHash) {
@@ -301,14 +337,22 @@ export function DiffTreePane({
     });
   }
 
-  function handleContextMenu(event: MouseEvent<HTMLButtonElement>, node: DiffTreeNode) {
+  function handleContextMenu(event: MouseEvent<HTMLElement>, node: DiffTreeNode) {
     event.preventDefault();
     // Keep the window-level "contextmenu" closer from shutting the menu we are opening.
     event.stopPropagation();
     setContextMenu({ x: event.clientX, y: event.clientY, node });
   }
 
-  function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, item: VisibleTreeNode) {
+  function handleEntryClick(node: DiffTreeNode) {
+    if (window.getSelection()?.toString()) {
+      return;
+    }
+
+    handleSelect(node);
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLElement>, item: VisibleTreeNode) {
     const currentIndex = visibleNodes.findIndex((entry) => entry.node.path === item.node.path);
     if (currentIndex === -1) {
       return;
@@ -333,6 +377,10 @@ export function DiffTreePane({
     }
 
     if (item.node.type !== "directory") {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        handleSelect(item.node);
+      }
       return;
     }
 
@@ -369,9 +417,43 @@ export function DiffTreePane({
   return (
     <section className="pane">
       <header className="pane-header">
-        <span className="pane-meta pane-meta-truncate" title={branchHeaderLabel}>
-          {branchHeaderLabel}
-        </span>
+        <div className="pane-header-left">
+          {onToggleBranchPane && !branchPaneOpen ? (
+            <button
+              aria-expanded={false}
+              aria-label="Show target branches"
+              className="ghost-button ghost-button-icon ghost-button-plain pane-header-icon-button"
+              onClick={onToggleBranchPane}
+              title="Show target branches"
+              type="button"
+            >
+              <PanelLeftOpen aria-hidden="true" size={14} strokeWidth={1.8} />
+            </button>
+          ) : null}
+          {onRefresh ? (
+            <button
+              aria-label={refreshing ? "Refreshing" : "Refresh"}
+              className={`ghost-button ghost-button-icon ghost-button-plain pane-header-icon-button${refreshing ? " ghost-button-spinning" : ""}`}
+              disabled={refreshDisabled || refreshing}
+              onClick={onRefresh}
+              title={refreshing ? "Refreshing" : "Refresh"}
+              type="button"
+            >
+              <RefreshCw aria-hidden="true" size={14} strokeWidth={1.8} />
+            </button>
+          ) : null}
+          {onOpenQuickOpen ? (
+            <button
+              aria-label="Open any file"
+              className="ghost-button ghost-button-icon ghost-button-plain pane-header-icon-button"
+              onClick={onOpenQuickOpen}
+              title="Open any file (Ctrl+P)"
+              type="button"
+            >
+              <Search aria-hidden="true" size={14} strokeWidth={1.8} />
+            </button>
+          ) : null}
+        </div>
         {reviewableFiles.length > 0 ? (
           <span className="pane-meta tree-review-progress">
             {reviewedCount}/{reviewableFiles.length} reviewed
@@ -390,13 +472,27 @@ export function DiffTreePane({
               const canReview = !isDirectory && Boolean(item.node.reviewHash);
               const reviewed = canReview && isReviewed(item.node);
               const highlightFile =
-                highlightFilesEnabled && !isDirectory && matchesHighlightPattern(item.node.path, highlightFilePatterns);
+                highlightFilesEnabled &&
+                !isDirectory &&
+                matchesHighlightPattern(item.node.path, highlightFilePatterns, { repoRoot });
 
               return (
                 <div
                   className={`tree-row${selected ? " tree-row-selected" : ""}${reviewed ? " tree-row-reviewed" : ""}`}
                   data-depth={item.depth}
                   key={item.node.path}
+                  onClick={() => handleEntryClick(item.node)}
+                  onContextMenu={(event) => handleContextMenu(event, item.node)}
+                  onDoubleClick={isDirectory ? () => toggleDirectory(item.node.path) : undefined}
+                  onMouseDown={
+                    isDirectory
+                      ? (event) => {
+                          if (event.detail > 1) {
+                            event.preventDefault();
+                          }
+                        }
+                      : undefined
+                  }
                   style={rowStyle(item.depth)}
                 >
                   {isDirectory ? (
@@ -407,6 +503,7 @@ export function DiffTreePane({
                         event.stopPropagation();
                         toggleDirectory(item.node.path);
                       }}
+                      onDoubleClick={(event) => event.stopPropagation()}
                       type="button"
                     >
                       <ChevronRight className={`tree-directory-chevron${expanded ? " tree-directory-chevron-open" : ""}`} size={14} strokeWidth={1.8} />
@@ -423,12 +520,10 @@ export function DiffTreePane({
                   ) : (
                     <span aria-hidden="true" className="tree-toggle-spacer" />
                   )}
-                  <button
+                  <div
                     aria-expanded={isDirectory ? expanded : undefined}
                     aria-label={isDirectory ? item.displayName : itemAriaLabel(item.node)}
                     className={`tree-entry${isDirectory ? " tree-entry-directory" : " tree-entry-file"}${selected ? " tree-entry-selected" : ""}`}
-                    onClick={() => handleSelect(item.node)}
-                    onContextMenu={(event) => handleContextMenu(event, item.node)}
                     onKeyDown={(event) => handleKeyDown(event, item)}
                     ref={(element) => {
                       if (element) {
@@ -437,8 +532,9 @@ export function DiffTreePane({
                         itemRefs.current.delete(item.node.path);
                       }
                     }}
+                    role="button"
+                    tabIndex={0}
                     title={isDirectory ? item.displayName : item.node.path}
-                    type="button"
                   >
                     <span className={`tree-entry-main${isDirectory ? " tree-entry-main-directory" : ""}`}>
                       {!isDirectory ? (
@@ -452,10 +548,21 @@ export function DiffTreePane({
                         </span>
                       </span>
                     </span>
-                  </button>
+                  </div>
                   {!isDirectory ? (
-                    <span aria-hidden="true" className={`tree-file-status tree-file-status-${item.node.changeType}`}>
-                      {statusLabel(item.node)}
+                    <span className="tree-file-trailing">
+                      {(unresolvedCommentCounts[item.node.path] ?? 0) > 0 ? (
+                        <span
+                          aria-label={`${unresolvedCommentCounts[item.node.path]} unresolved comments`}
+                          className="tree-file-comment-count"
+                          title={`${unresolvedCommentCounts[item.node.path]} unresolved comments`}
+                        >
+                          {unresolvedCommentCounts[item.node.path]}
+                        </span>
+                      ) : null}
+                      <span aria-hidden="true" className={`tree-file-status tree-file-status-${item.node.changeType}`}>
+                        {statusLabel(item.node)}
+                      </span>
                     </span>
                   ) : null}
                 </div>
@@ -464,6 +571,87 @@ export function DiffTreePane({
           </div>
         ) : null}
       </div>
+      {onHighlightFilesEnabledChange ? (
+        <div className="pane-footer-toggle">
+          <label className="pane-footer-toggle-main">
+            <input
+              checked={highlightFilesEnabled}
+              onChange={(event) => onHighlightFilesEnabledChange(event.target.checked)}
+              type="checkbox"
+            />
+            <span>高亮文件</span>
+          </label>
+          {onHighlightFilePatternsChange ? (
+            <button
+              aria-expanded={highlightSettingsOpen}
+              aria-label="配置高亮规则"
+              className="ghost-button ghost-button-icon ghost-button-plain pane-footer-settings-button"
+              onClick={(event) => {
+                event.preventDefault();
+                setHighlightSettingsOpen((current) => !current);
+              }}
+              title="配置高亮规则"
+              type="button"
+            >
+              <Settings2 aria-hidden="true" size={14} strokeWidth={1.8} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {highlightSettingsOpen && onHighlightFilePatternsChange ? (
+        <div
+          className="highlight-settings-overlay"
+          onClick={() => setHighlightSettingsOpen(false)}
+          role="presentation"
+        >
+          <div
+            aria-label="高亮规则设置"
+            className="highlight-settings-modal"
+            onClick={(event) => event.stopPropagation()}
+            role="dialog"
+          >
+            <div className="highlight-settings-titlebar">
+              <span className="highlight-settings-title">
+                <Settings2 aria-hidden="true" size={14} strokeWidth={1.8} />
+                高亮规则
+              </span>
+              <button
+                aria-label="关闭"
+                className="ghost-button ghost-button-icon ghost-button-plain highlight-settings-close"
+                onClick={() => setHighlightSettingsOpen(false)}
+                title="关闭"
+                type="button"
+              >
+                <X aria-hidden="true" size={16} strokeWidth={1.8} />
+              </button>
+            </div>
+            <div className="highlight-settings-body">
+              <textarea
+                aria-label="高亮规则"
+                className="highlight-settings-input"
+                onBlur={() => setPatternText(formatPatternText(highlightFilePatterns))}
+                onChange={(event) => {
+                  const nextText = event.target.value;
+                  setPatternText(nextText);
+                  onHighlightFilePatternsChange(parsePatternText(nextText));
+                }}
+                placeholder="CLAUDE.md, AGENTS.md, docs/"
+                value={patternText}
+              />
+              <div className="highlight-settings-footer">
+                <span className="highlight-settings-hint">逗号分隔多个 glob 规则或目录路径</span>
+                <button
+                  className="highlight-settings-reset"
+                  onClick={() => onHighlightFilePatternsChange(defaultHighlightFilePatterns)}
+                  type="button"
+                >
+                  恢复默认
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {contextMenu ? (
         <div
           ref={contextMenuRef}

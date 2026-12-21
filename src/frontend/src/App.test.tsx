@@ -13,6 +13,15 @@ const api = vi.hoisted(() => ({
   getBranches: vi.fn(),
   getDiffTree: vi.fn(),
   getDiffFile: vi.fn(),
+  getWorkspaceFiles: vi.fn(),
+  getWorkspaceFile: vi.fn(),
+  getComments: vi.fn(),
+  createComment: vi.fn(),
+  updateComment: vi.fn(),
+  deleteComment: vi.fn(),
+  clearComments: vi.fn(),
+  getSummaries: vi.fn(),
+  previewMarkdown: vi.fn(),
   refreshRepo: vi.fn(),
   saveWorkspaceFile: vi.fn(),
   setReviewState: vi.fn(),
@@ -63,23 +72,46 @@ vi.mock("./components/DiffViewerPane", () => ({
   DiffViewerPane: ({
     diffFile,
     draftContent,
+    fileSummary,
     loading,
+    onCloseWorkspaceFile,
+    onCreateComment,
     onDraftChange,
+    onRefreshSummaries,
     onToggleShowWholeFile,
     showWholeFile,
+    workspaceFile,
   }: {
-    diffFile: { left: string; changeType: string } | null;
+    diffFile: { path?: string; left: string; changeType: string } | null;
     draftContent: string;
+    fileSummary?: { summary: string };
     loading: boolean;
+    onCloseWorkspaceFile?: () => void;
+    onCreateComment?: (payload: { scope: "file"; path: string; body: string }) => Promise<void>;
     onDraftChange: (next: string) => void;
+    onRefreshSummaries?: () => Promise<void> | void;
     onToggleShowWholeFile: () => void;
     showWholeFile: boolean;
+    workspaceFile?: { path: string; content: string } | null;
   }) => {
     diffViewerRenders.states.push({ loading, hasDiff: diffFile !== null });
 
     return (
       <div>
         <div data-testid="diff-editor">{`${diffFile?.left ?? ""} => ${draftContent}`}</div>
+        <div data-testid="workspace-file-proxy">
+          {workspaceFile ? `${workspaceFile.path}:${workspaceFile.content}` : ""}
+        </div>
+        {workspaceFile && onCloseWorkspaceFile ? (
+          <button
+            data-testid="close-workspace-file-proxy"
+            onClick={onCloseWorkspaceFile}
+            type="button"
+          >
+            back to diff
+          </button>
+        ) : null}
+        <div data-testid="file-summary-proxy">{fileSummary?.summary ?? ""}</div>
         <button
           data-show-whole-file={String(showWholeFile)}
           data-testid="whole-file-proxy"
@@ -87,6 +119,20 @@ vi.mock("./components/DiffViewerPane", () => ({
           type="button"
         >
           whole file
+        </button>
+        <button
+          data-testid="create-comment-proxy"
+          onClick={() => void onCreateComment?.({ scope: "file", path: diffFile?.path ?? "src/a.ts", body: "First comment" })}
+          type="button"
+        >
+          add comment
+        </button>
+        <button
+          data-testid="refresh-summary-proxy"
+          onClick={() => void onRefreshSummaries?.()}
+          type="button"
+        >
+          reload summary
         </button>
         <input
           data-testid="draft-input-proxy"
@@ -115,6 +161,16 @@ describe("App", () => {
     api.deleteLocalBranch.mockResolvedValue(makeBranchLists());
     api.useRemoteVersion.mockResolvedValue({ ok: true });
     api.setReviewState.mockResolvedValue({ ok: true });
+    api.getComments.mockResolvedValue({ currentBranch: "main", comments: [] });
+    api.getSummaries.mockResolvedValue({ currentBranch: "main", summaries: {} });
+    api.getWorkspaceFiles.mockResolvedValue([]);
+    api.getWorkspaceFile.mockResolvedValue({
+      path: "README.md",
+      language: "md",
+      content: "# Readme\n",
+      isBinary: false,
+      tooLarge: false,
+    });
     vi.spyOn(window, "confirm").mockReturnValue(true);
   });
 
@@ -417,10 +473,54 @@ describe("App", () => {
 
     expect(screen.getByRole("button", { name: /refresh/i })).toHaveClass("ghost-button-plain");
     expect(screen.queryByText("Refresh")).not.toBeInTheDocument();
+    expect(screen.queryByText("Target")).not.toBeInTheDocument();
     expect(screen.queryByText("1 local")).not.toBeInTheDocument();
     expect(screen.queryByText("Diff Tree")).not.toBeInTheDocument();
     expect(screen.queryByText("Diff Viewer")).not.toBeInTheDocument();
-    expect(screen.getByText("main vs workspace")).toBeInTheDocument();
+    expect(screen.queryByText(/vs workspace/i)).not.toBeInTheDocument();
+  });
+
+  it("collapses the target branch pane by default while keeping refresh visible, and persists toggle state", async () => {
+    api.getDiffTree.mockResolvedValue([
+      { path: "src/a.ts", name: "a.ts", type: "file", changeType: "modified" },
+    ]);
+    api.getDiffFile.mockResolvedValue({
+      path: "src/a.ts",
+      changeType: "modified",
+      language: "ts",
+      left: "old a",
+      right: "new a",
+      isBinary: false,
+      tooLarge: false,
+    });
+
+    const { unmount } = render(<App />);
+
+    await screen.findByText("old a => new a");
+    expect(screen.queryByText("Target")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /refresh/i })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Show target branches" }));
+    expect(screen.getByText("Target")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show target branches" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide target branches" })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(window.localStorage.getItem("diff-worktree:branch-pane-open")).toBe("true");
+    });
+
+    unmount();
+
+    render(<App />);
+    await screen.findByText("old a => new a");
+    expect(screen.getByText("Target")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show target branches" })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Hide target branches" }));
+    expect(screen.queryByText("Target")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show target branches" })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(window.localStorage.getItem("diff-worktree:branch-pane-open")).toBe("false");
+    });
   });
 
   it("restores and persists the file highlight config from local storage", async () => {
@@ -792,6 +892,7 @@ describe("App", () => {
     render(<App />);
 
     await screen.findByText("old b => new b");
+    await userEvent.click(screen.getByRole("button", { name: "Show target branches" }));
     expect(screen.getByRole("button", { name: "feature/test up to date" })).toHaveClass("branch-item-selected");
     await waitFor(() => {
       expect(window.sessionStorage.getItem("diff-worktree:selected-branch")).toBe("feature/test");
@@ -879,6 +980,7 @@ describe("App", () => {
     render(<App />);
 
     await screen.findByText("old a => new a");
+    await userEvent.click(screen.getByRole("button", { name: "Show target branches" }));
     await userEvent.click(screen.getByRole("button", { name: "feature/other up to date" }));
     await screen.findByText("old b => new b");
 
@@ -961,6 +1063,7 @@ describe("App", () => {
     render(<App />);
 
     await screen.findByText("old a => new a");
+    await userEvent.click(screen.getByRole("button", { name: "Show target branches" }));
     await userEvent.click(await screen.findByRole("button", { name: "Update main" }));
 
     await screen.findByText("updated a => new a");
@@ -987,12 +1090,285 @@ describe("App", () => {
 
     render(<App />);
 
+    await userEvent.click(screen.getByRole("button", { name: "Show target branches" }));
     await userEvent.click(await screen.findByRole("button", { name: "Delete feature/test" }));
 
     await waitFor(() => {
       expect(window.confirm).toHaveBeenCalled();
       expect(api.deleteLocalBranch).toHaveBeenCalledWith("feature/test");
       expect(window.sessionStorage.getItem("diff-worktree:selected-branch")).toBe("main");
+    });
+  });
+
+  it("opens the comments panel on initial load with unresolved comments and stays closed after user dismissal on refresh", async () => {
+    api.getDiffTree.mockResolvedValue([]);
+    api.getComments.mockResolvedValue({
+      currentBranch: "main",
+      comments: [
+        {
+          id: "c_existing",
+          scope: "review",
+          body: "Existing note",
+          resolved: false,
+          createdAt: "2026-12-21T00:00:00.000Z",
+          updatedAt: "2026-12-21T00:00:00.000Z",
+        },
+      ],
+    });
+
+    render(<App />);
+
+    expect(await screen.findByRole("complementary", { name: "Review comments panel" })).toBeInTheDocument();
+    expect(screen.getByText("Existing note")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Close comments panel" }));
+    expect(screen.queryByRole("complementary", { name: "Review comments panel" })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: /refresh/i }));
+    await waitFor(() => {
+      expect(api.getComments).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.queryByRole("complementary", { name: "Review comments panel" })).not.toBeInTheDocument();
+  });
+
+  it("opens non-diff comment targets in read-only workspace preview instead of requesting a missing diff entry", async () => {
+    api.getDiffTree.mockResolvedValue([
+      { path: "src/changed.ts", name: "changed.ts", type: "file", changeType: "modified" },
+    ]);
+    api.getDiffFile.mockResolvedValue({
+      path: "src/changed.ts",
+      changeType: "modified",
+      language: "ts",
+      left: "old",
+      right: "new",
+      isBinary: false,
+      tooLarge: false,
+    });
+    api.getComments.mockResolvedValue({
+      currentBranch: "main",
+      comments: [
+        {
+          id: "c_reverted",
+          scope: "file",
+          path: "src/reverted.ts",
+          body: "Check reverted file",
+          resolved: false,
+          createdAt: "2026-12-21T00:00:00.000Z",
+          updatedAt: "2026-12-21T00:00:00.000Z",
+        },
+      ],
+    });
+    api.getWorkspaceFile.mockResolvedValue({
+      path: "src/reverted.ts",
+      language: "ts",
+      content: "export const reverted = true;",
+      isBinary: false,
+      tooLarge: false,
+    });
+
+    render(<App />);
+
+    await screen.findByText("Check reverted file");
+    await userEvent.click(screen.getByRole("button", { name: "File · src/reverted.ts" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workspace-file-proxy")).toHaveTextContent(
+        "src/reverted.ts:export const reverted = true;",
+      );
+    });
+    expect(api.getWorkspaceFile).toHaveBeenCalledWith("src/reverted.ts");
+    expect(api.getDiffFile).not.toHaveBeenCalledWith("main", "src/reverted.ts");
+  });
+
+  it("keeps the comments panel closed when empty and opens it when adding the first comment", async () => {
+    api.getDiffTree.mockResolvedValue([
+      { path: "src/a.ts", name: "a.ts", type: "file", changeType: "modified" },
+    ]);
+    api.getDiffFile.mockResolvedValue({
+      path: "src/a.ts",
+      changeType: "modified",
+      language: "ts",
+      left: "old",
+      right: "new",
+      isBinary: false,
+      tooLarge: false,
+    });
+    api.createComment.mockResolvedValue({
+      comment: {
+        id: "c_first",
+        scope: "file",
+        path: "src/a.ts",
+        body: "First comment",
+        resolved: false,
+        createdAt: "2026-12-21T00:00:00.000Z",
+        updatedAt: "2026-12-21T00:00:00.000Z",
+      },
+    });
+
+    render(<App />);
+
+    await screen.findByText("old => new");
+    expect(screen.queryByRole("complementary", { name: "Review comments panel" })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId("create-comment-proxy"));
+
+    expect(await screen.findByRole("complementary", { name: "Review comments panel" })).toBeInTheDocument();
+    expect(screen.getByText("First comment")).toBeInTheDocument();
+  });
+
+  it("refreshes only cached file summaries without reloading branches, tree, or diff file", async () => {
+    api.getDiffTree.mockResolvedValue([
+      { path: "src/a.ts", name: "a.ts", type: "file", changeType: "modified" },
+    ]);
+    api.getDiffFile.mockResolvedValue({
+      path: "src/a.ts",
+      changeType: "modified",
+      language: "ts",
+      left: "old",
+      right: "new",
+      isBinary: false,
+      tooLarge: false,
+    });
+    api.getSummaries
+      .mockResolvedValueOnce({ currentBranch: "main", summaries: {} })
+      .mockResolvedValueOnce({
+        currentBranch: "main",
+        summaries: {
+          "src/a.ts": {
+            path: "src/a.ts",
+            summary: "Loaded via local refresh",
+            updatedAt: "2026-12-21T00:00:00.000Z",
+          },
+        },
+      });
+
+    render(<App />);
+
+    await screen.findByText("old => new");
+    expect(screen.getByTestId("file-summary-proxy")).toHaveTextContent("");
+
+    await userEvent.click(screen.getByTestId("refresh-summary-proxy"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("file-summary-proxy")).toHaveTextContent("Loaded via local refresh");
+    });
+    expect(api.getSummaries).toHaveBeenCalledTimes(2);
+    expect(api.getBranches).toHaveBeenCalledTimes(1);
+    expect(api.getDiffTree).toHaveBeenCalledTimes(1);
+    expect(api.getDiffFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears all comments only after confirmation", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    api.getDiffTree.mockResolvedValue([]);
+    api.clearComments.mockResolvedValue({ ok: true, clearedCount: 2 });
+    api.getComments.mockResolvedValue({
+      currentBranch: "main",
+      comments: [
+        {
+          id: "c_open",
+          scope: "review",
+          body: "Open note",
+          resolved: false,
+          createdAt: "2026-12-21T00:00:00.000Z",
+          updatedAt: "2026-12-21T00:00:00.000Z",
+        },
+        {
+          id: "c_done",
+          scope: "file",
+          path: "src/a.ts",
+          body: "Resolved note",
+          resolved: true,
+          createdAt: "2026-12-21T00:01:00.000Z",
+          updatedAt: "2026-12-21T00:01:00.000Z",
+        },
+      ],
+    });
+
+    try {
+      render(<App />);
+
+      expect(await screen.findByText("Open note")).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole("button", { name: "Clear all comments" }));
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(api.clearComments).not.toHaveBeenCalled();
+      expect(screen.getByText("Open note")).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole("button", { name: "Clear all comments" }));
+      await waitFor(() => {
+        expect(api.clearComments).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.queryByText("Open note")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Clear all comments" })).toBeDisabled();
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  it("opens unchanged files via Ctrl+P in read-only mode and switches back to diff", async () => {
+    api.getDiffTree.mockResolvedValue([
+      { path: "src/changed.ts", name: "changed.ts", type: "file", changeType: "modified" },
+    ]);
+    api.getDiffFile.mockResolvedValue({
+      path: "src/changed.ts",
+      changeType: "modified",
+      language: "ts",
+      left: "old",
+      right: "new",
+      isBinary: false,
+      tooLarge: false,
+    });
+    api.getWorkspaceFiles.mockResolvedValue(["src/changed.ts", "src/unchanged.ts"]);
+    api.getWorkspaceFile.mockResolvedValue({
+      path: "src/unchanged.ts",
+      language: "ts",
+      content: "export const stable = true;",
+      isBinary: false,
+      tooLarge: false,
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("diff-editor")).toHaveTextContent("old => new");
+    });
+
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+
+    const searchInput = await screen.findByLabelText("搜索仓库文件");
+    await waitFor(() => {
+      expect(api.getWorkspaceFiles).toHaveBeenCalledTimes(1);
+    });
+
+    await userEvent.type(searchInput, "unchanged");
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workspace-file-proxy")).toHaveTextContent(
+        "src/unchanged.ts:export const stable = true;",
+      );
+    });
+    expect(api.getWorkspaceFile).toHaveBeenCalledWith("src/unchanged.ts");
+
+    // Reopening quick open reuses the cached file list and jumps directly to diff for changed files.
+    await userEvent.click(screen.getByRole("button", { name: "Open any file" }));
+    const reopenedInput = await screen.findByLabelText("搜索仓库文件");
+    expect(api.getWorkspaceFiles).toHaveBeenCalledTimes(1);
+
+    await userEvent.type(reopenedInput, "changed");
+    fireEvent.keyDown(reopenedInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workspace-file-proxy")).toHaveTextContent("");
+    });
+    expect(api.getWorkspaceFile).toHaveBeenCalledTimes(1);
+
+    // Refresh clears the cached file list so the next open fetches fresh repository files.
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await userEvent.click(screen.getByRole("button", { name: "Open any file" }));
+    await waitFor(() => {
+      expect(api.getWorkspaceFiles).toHaveBeenCalledTimes(2);
     });
   });
 

@@ -2,10 +2,14 @@
 
 import cac from "cac";
 
+import { registerCommentsCommand } from "./commands/comments";
 import { registerStartCommand } from "./commands/start";
+import { registerSummaryCommand } from "./commands/summary";
 
 const cli = cac("diff-worktree");
 
+registerCommentsCommand(cli);
+registerSummaryCommand(cli);
 registerStartCommand(cli);
 
 cli.help();

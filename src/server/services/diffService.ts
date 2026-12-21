@@ -322,6 +322,30 @@ export async function getReviewHash(repoRoot: string, baseBranch: string, target
   return computeReviewHash(repoRoot, baseBranch, entry, left.content, right.content);
 }
 
+export async function getReviewHashes(
+  repoRoot: string,
+  baseBranch: string,
+  targetPaths: string[],
+): Promise<Map<string, string>> {
+  const requestedPaths = new Set(targetPaths.filter(Boolean));
+  const hashes = new Map<string, string>();
+  if (requestedPaths.size === 0) {
+    return hashes;
+  }
+
+  const entries = await listDiffEntries(repoRoot, baseBranch);
+  const matchedEntries = entries.filter((entry) => requestedPaths.has(entry.path));
+
+  await Promise.all(
+    matchedEntries.map(async (entry) => {
+      const { left, right } = await readEntryDiff(repoRoot, baseBranch, entry);
+      hashes.set(entry.path, computeReviewHash(repoRoot, baseBranch, entry, left.content, right.content));
+    }),
+  );
+
+  return hashes;
+}
+
 export async function getDiffFile(
   repoRoot: string,
   baseBranch: string,
@@ -344,5 +368,6 @@ export async function getDiffFile(
     right: rightResult.isBinary || rightResult.tooLarge ? "" : rightResult.content,
     isBinary: leftResult.isBinary || rightResult.isBinary,
     tooLarge: leftResult.tooLarge || rightResult.tooLarge,
+    reviewHash: computeReviewHash(repoRoot, baseBranch, entry, leftResult.content, rightResult.content),
   };
 }

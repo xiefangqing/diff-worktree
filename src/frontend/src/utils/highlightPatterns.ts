@@ -1,10 +1,9 @@
 import { minimatch } from "minimatch";
 
 export const DEFAULT_HIGHLIGHT_FILE_PATTERNS = [
-  "*.spec.ts",
-  "*.test.ts",
-  "*.spec.tsx",
-  "*.test.tsx",
+  "CLAUDE.md",
+  "AGENTS.md",
+  "docs/",
 ];
 
 export function parsePatternText(text: string): string[] {
@@ -20,17 +19,99 @@ export function formatPatternText(patterns: string[]): string {
   return patterns.join(", ");
 }
 
-export function matchesHighlightPattern(path: string, patterns: string[]): boolean {
-  const normalizedPath = path.replaceAll("\\", "/");
-  const basename = normalizedPath.split("/").at(-1) ?? normalizedPath;
+function normalizeSlashes(value: string): string {
+  return value.replaceAll("\\", "/");
+}
 
-  return patterns.some((pattern) => {
-    const normalizedPattern = pattern.replaceAll("\\", "/").trim();
-    if (!normalizedPattern) {
+function stripRepoRootPrefix(
+  pattern: string,
+  repoRoot?: string,
+): { pattern: string; fromRepoRoot: boolean } {
+  if (!repoRoot) {
+    return { pattern, fromRepoRoot: false };
+  }
+
+  const normalizedRoot = normalizeSlashes(repoRoot).replace(/\/+$/, "");
+  if (!normalizedRoot) {
+    return { pattern, fromRepoRoot: false };
+  }
+
+  const isWindowsRoot = /^[a-zA-Z]:\//.test(normalizedRoot);
+  const rootPrefix = `${normalizedRoot}/`;
+  const comparePattern = isWindowsRoot ? pattern.toLowerCase() : pattern;
+  const comparePrefix = isWindowsRoot ? rootPrefix.toLowerCase() : rootPrefix;
+
+  if (comparePattern.startsWith(comparePrefix)) {
+    return {
+      pattern: pattern.slice(rootPrefix.length),
+      fromRepoRoot: true,
+    };
+  }
+
+  return { pattern, fromRepoRoot: false };
+}
+
+export function matchesHighlightPattern(
+  path: string,
+  patterns: string[],
+  options?: { repoRoot?: string },
+): boolean {
+  const normalizedPath = normalizeSlashes(path);
+  const segments = normalizedPath.split("/");
+  const basename = segments.at(-1) ?? normalizedPath;
+  const parentSegments = segments.slice(0, -1);
+
+  return patterns.some((rawPattern) => {
+    const slashNormalized = normalizeSlashes(rawPattern).trim();
+    if (!slashNormalized) {
       return false;
     }
 
-    const target = normalizedPattern.includes("/") ? normalizedPath : basename;
-    return minimatch(target, normalizedPattern, { dot: true });
+    const { pattern: stripped, fromRepoRoot } = stripRepoRootPrefix(
+      slashNormalized,
+      options?.repoRoot,
+    );
+    const directoryOnly = stripped.endsWith("/");
+    let trimmed = stripped.replace(/\/+$/, "");
+    if (!trimmed) {
+      return false;
+    }
+
+    let anchored = fromRepoRoot;
+    while (trimmed.startsWith("./")) {
+      trimmed = trimmed.slice(2);
+      anchored = true;
+    }
+    if (trimmed.startsWith("/")) {
+      trimmed = trimmed.replace(/^\/+/, "");
+      anchored = true;
+    }
+    if (!trimmed) {
+      return false;
+    }
+
+    if (trimmed.includes("/")) {
+      anchored = true;
+    }
+
+    if (anchored) {
+      if (directoryOnly) {
+        return minimatch(normalizedPath, `${trimmed}/**`, { dot: true });
+      }
+
+      return (
+        minimatch(normalizedPath, trimmed, { dot: true }) ||
+        minimatch(normalizedPath, `${trimmed}/**`, { dot: true })
+      );
+    }
+
+    if (directoryOnly) {
+      return parentSegments.some((segment) => minimatch(segment, trimmed, { dot: true }));
+    }
+
+    return (
+      minimatch(basename, trimmed, { dot: true }) ||
+      parentSegments.some((segment) => minimatch(segment, trimmed, { dot: true }))
+    );
   });
 }

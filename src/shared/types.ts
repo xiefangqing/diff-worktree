@@ -52,4 +52,52 @@ export interface DiffFilePayload {
   right: string;
   isBinary: boolean;
   tooLarge: boolean;
+  reviewHash?: string;
+}
+
+export interface WorkspaceFilePayload {
+  path: string;
+  language: string;
+  content: string;
+  isBinary: boolean;
+  tooLarge: boolean;
+}
+
+export type CommentScope = "line" | "file" | "review";
+
+export interface ReviewComment {
+  id: string;
+  scope: CommentScope;
+  path?: string;
+  startLine?: number;
+  endLine?: number;
+  anchor?: string;
+  baseBranch?: string;
+  body: string;
+  resolved: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateCommentPayload {
+  scope: CommentScope;
+  path?: string;
+  startLine?: number;
+  endLine?: number;
+  anchor?: string;
+  baseBranch?: string;
+  body: string;
+}
+
+export interface UpdateCommentPayload {
+  body?: string;
+  resolved?: boolean;
+}
+
+export interface FileSummaryEntry {
+  path: string;
+  summary: string;
+  reviewHash?: string;
+  baseBranch?: string;
+  updatedAt: string;
 }

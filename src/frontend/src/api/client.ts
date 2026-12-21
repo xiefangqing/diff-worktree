@@ -1,4 +1,14 @@
-import type { BranchStatus, DiffFilePayload, DiffTreeNode, RepoSummary } from "../types";
+import type {
+  BranchStatus,
+  CreateCommentPayload,
+  DiffFilePayload,
+  DiffTreeNode,
+  FileSummaryEntry,
+  RepoSummary,
+  ReviewComment,
+  UpdateCommentPayload,
+  WorkspaceFilePayload,
+} from "../types";
 
 async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
   const response = await fetch(input, init);
@@ -28,6 +38,17 @@ export async function getDiffTree(baseBranch: string) {
 export function getDiffFile(baseBranch: string, filePath: string) {
   return requestJson<DiffFilePayload>(
     `/api/diff-file?baseBranch=${encodeURIComponent(baseBranch)}&path=${encodeURIComponent(filePath)}`,
+  );
+}
+
+export async function getWorkspaceFiles() {
+  const payload = await requestJson<{ files: string[] }>("/api/workspace-files");
+  return payload.files;
+}
+
+export function getWorkspaceFile(filePath: string) {
+  return requestJson<WorkspaceFilePayload>(
+    `/api/workspace-file?path=${encodeURIComponent(filePath)}`,
   );
 }
 
@@ -74,5 +95,49 @@ export function deleteLocalBranch(branchName: string) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ branchName }),
+  });
+}
+
+export function getComments() {
+  return requestJson<{ currentBranch: string; comments: ReviewComment[] }>("/api/comments");
+}
+
+export function createComment(data: CreateCommentPayload) {
+  return requestJson<{ comment: ReviewComment }>("/api/comments", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export function updateComment(id: string, data: UpdateCommentPayload) {
+  return requestJson<{ comment: ReviewComment }>(`/api/comments/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export function deleteComment(id: string) {
+  return requestJson<{ ok: true }>(`/api/comments/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function clearComments() {
+  return requestJson<{ ok: true; clearedCount: number }>("/api/comments", {
+    method: "DELETE",
+  });
+}
+
+export function getSummaries() {
+  return requestJson<{ currentBranch: string; summaries: Record<string, FileSummaryEntry> }>("/api/summaries");
+}
+
+export function previewMarkdown(data: { path: string }) {
+  return requestJson<{ ok: true; path: string }>("/api/markdown-preview", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(data),
   });
 }

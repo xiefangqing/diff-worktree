@@ -43,25 +43,40 @@ function commitFile(repoRoot: string, relativePath: string, content: string) {
   runGit(repoRoot, ["commit", "-m", `add ${relativePath}`]);
 }
 
-function createHandler(repoRoot: string) {
-  let handler:
-    | ((req: Request, res: Response) => Promise<void> | void)
-    | undefined;
+type RouteHandler = (req: Request, res: Response) => Promise<void> | void;
+
+function createHandlers(repoRoot: string) {
+  const routes = new Map<string, RouteHandler>();
 
   registerWorkspaceFileRoute(
     {
-      post: (_path: string, nextHandler: (req: Request, res: Response) => Promise<void> | void) => {
-        handler = nextHandler;
+      get: (routePath: string, nextHandler: RouteHandler) => {
+        routes.set(`GET ${routePath}`, nextHandler);
+      },
+      post: (routePath: string, nextHandler: RouteHandler) => {
+        routes.set(`POST ${routePath}`, nextHandler);
       },
     } as never,
     repoRoot,
   );
 
-  if (!handler) {
-    throw new Error("Expected workspace file route handler to register.");
+  function requireHandler(key: string) {
+    const handler = routes.get(key);
+    if (!handler) {
+      throw new Error(`Expected route handler ${key} to register.`);
+    }
+    return handler;
   }
 
-  return handler;
+  return {
+    listFiles: requireHandler("GET /api/workspace-files"),
+    readFile: requireHandler("GET /api/workspace-file"),
+    writeFile: requireHandler("POST /api/workspace-file"),
+  };
+}
+
+function createHandler(repoRoot: string) {
+  return createHandlers(repoRoot).writeFile;
 }
 
 function createResponseRecorder() {
@@ -255,5 +270,143 @@ describe("POST /api/workspace-file", () => {
 
     expect(recorder.statusCode).toBe(400);
     expect(fs.existsSync(path.join(repoRoot, "src/a.ts"))).toBe(false);
+  });
+});
+
+describe("GET /api/workspace-files", () => {
+  it("lists tracked and untracked non-ignored files including non-ASCII paths", async () => {
+    const repoRoot = createRepo();
+    commitFile(repoRoot, "src/util.ts", "export const ok = true;\n");
+    commitFile(repoRoot, ".gitignore", "ignored.log\n");
+    fs.mkdirSync(path.join(repoRoot, "docs"), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, "docs/说明.md"), "# 指南\n");
+    fs.writeFileSync(path.join(repoRoot, "ignored.log"), "skip\n");
+
+    const { listFiles } = createHandlers(repoRoot);
+    const recorder = createResponseRecorder();
+
+    await listFiles({} as Request, recorder.response);
+
+    expect(recorder.statusCode).toBe(200);
+    const body = recorder.jsonBody as { files: string[] };
+    expect(body.files).toContain("README.md");
+    expect(body.files).toContain("src/util.ts");
+    expect(body.files).toContain("docs/说明.md");
+    expect(body.files).not.toContain("ignored.log");
+  });
+  it("excludes tracked files deleted from the working tree", async () => {
+    const repoRoot = createRepo();
+    commitFile(repoRoot, "src/deleted.ts", "export const gone = true;\n");
+    fs.rmSync(path.join(repoRoot, "src/deleted.ts"));
+
+    const { listFiles } = createHandlers(repoRoot);
+    const recorder = createResponseRecorder();
+
+    await listFiles({} as Request, recorder.response);
+
+    expect(recorder.statusCode).toBe(200);
+    const body = recorder.jsonBody as { files: string[] };
+    expect(body.files).not.toContain("src/deleted.ts");
+  });
+});
+
+describe("GET /api/workspace-file", () => {
+  it("reads an unchanged workspace text file with detected language", async () => {
+    const repoRoot = createRepo();
+    commitFile(repoRoot, "src/helper.ts", "export function sum(a: number, b: number) { return a + b; }\n");
+
+    const { readFile } = createHandlers(repoRoot);
+    const recorder = createResponseRecorder();
+
+    await readFile({ query: { path: "src/helper.ts" } } as unknown as Request, recorder.response);
+
+    expect(recorder.statusCode).toBe(200);
+    expect(recorder.jsonBody).toEqual({
+      path: "src/helper.ts",
+      language: "ts",
+      content: "export function sum(a: number, b: number) { return a + b; }\n",
+      isBinary: false,
+      tooLarge: false,
+    });
+  });
+
+  it("rejects missing paths and paths escaping the repository root with 400", async () => {
+    const repoRoot = createRepo();
+    const { readFile } = createHandlers(repoRoot);
+
+    const missingRecorder = createResponseRecorder();
+    await readFile({ query: {} } as unknown as Request, missingRecorder.response);
+    expect(missingRecorder.statusCode).toBe(400);
+
+    const escapeRecorder = createResponseRecorder();
+    await readFile({ query: { path: "../secret.txt" } } as unknown as Request, escapeRecorder.response);
+    expect(escapeRecorder.statusCode).toBe(400);
+    expect(escapeRecorder.jsonBody).toEqual({
+      error: expect.stringMatching(/outside the repository/i),
+    });
+
+    const gitConfigRecorder = createResponseRecorder();
+    await readFile({ query: { path: ".git/config" } } as unknown as Request, gitConfigRecorder.response);
+    expect(gitConfigRecorder.statusCode).toBe(400);
+    expect(gitConfigRecorder.jsonBody).toEqual({
+      error: expect.stringMatching(/restricted/i),
+    });
+  });
+
+  it("allows root files whose names start with double dots", async () => {
+    const repoRoot = createRepo();
+    fs.writeFileSync(path.join(repoRoot, "..notes.md"), "# Notes\n", "utf8");
+    const { readFile } = createHandlers(repoRoot);
+    const recorder = createResponseRecorder();
+
+    await readFile({ query: { path: "..notes.md" } } as unknown as Request, recorder.response);
+    expect(recorder.statusCode).toBe(200);
+    expect(recorder.jsonBody).toMatchObject({
+      path: "..notes.md",
+      content: "# Notes\n",
+    });
+  });
+
+  it("returns 404 for nonexistent files or directories", async () => {
+    const repoRoot = createRepo();
+    commitFile(repoRoot, "src/a.ts", "export const a = 1;\n");
+    const { readFile } = createHandlers(repoRoot);
+
+    const missingRecorder = createResponseRecorder();
+    await readFile({ query: { path: "src/missing.ts" } } as unknown as Request, missingRecorder.response);
+    expect(missingRecorder.statusCode).toBe(404);
+
+    const dirRecorder = createResponseRecorder();
+    await readFile({ query: { path: "src" } } as unknown as Request, dirRecorder.response);
+    expect(dirRecorder.statusCode).toBe(404);
+  });
+
+  it("flags binary and oversized workspace files without returning raw content", async () => {
+    const repoRoot = createRepo();
+    fs.writeFileSync(path.join(repoRoot, "icon.bin"), Buffer.from([0x89, 0x50, 0x00, 0x47]));
+    fs.writeFileSync(path.join(repoRoot, "huge.txt"), "x".repeat(300 * 1024));
+    const { readFile } = createHandlers(repoRoot);
+
+    const binaryRecorder = createResponseRecorder();
+    await readFile({ query: { path: "icon.bin" } } as unknown as Request, binaryRecorder.response);
+    expect(binaryRecorder.statusCode).toBe(200);
+    expect(binaryRecorder.jsonBody).toEqual({
+      path: "icon.bin",
+      language: "bin",
+      content: "",
+      isBinary: true,
+      tooLarge: false,
+    });
+
+    const largeRecorder = createResponseRecorder();
+    await readFile({ query: { path: "huge.txt" } } as unknown as Request, largeRecorder.response);
+    expect(largeRecorder.statusCode).toBe(200);
+    expect(largeRecorder.jsonBody).toEqual({
+      path: "huge.txt",
+      language: "txt",
+      content: "",
+      isBinary: false,
+      tooLarge: true,
+    });
   });
 });
