@@ -13,7 +13,7 @@ registerSummaryCommand(cli);
 registerStartCommand(cli);
 
 cli.help();
-cli.version("0.8.1");
+cli.version("0.9.0");
 
 async function main() {
   cli.parse(process.argv, { run: false });
