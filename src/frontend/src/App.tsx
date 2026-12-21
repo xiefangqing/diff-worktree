@@ -207,7 +207,7 @@ export function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [treeReloadNonce, setTreeReloadNonce] = useState(0);
-  const [diffReloadNonce, setDiffReloadNonce] = useState(0);
+  const [loadedTreeKey, setLoadedTreeKey] = useState<string>();
   const [showWholeFile, setShowWholeFile] = useState(() => readLocalBoolean(LOCAL_SHOW_WHOLE_FILE_KEY));
   const [highlightFilesEnabled, setHighlightFilesEnabled] = useState(() =>
     readLocalBoolean(
@@ -223,16 +223,25 @@ export function App() {
   const [draftVersion, setDraftVersion] = useState(0);
 
   const selectedBranchRef = useRef<string | undefined>(undefined);
+  const selectedTreePathRef = useRef<string | undefined>(undefined);
   const selectedFilePathRef = useRef<string | undefined>(undefined);
   const draftContentRef = useRef("");
   const persistedContentRef = useRef("");
   const draftVersionRef = useRef(0);
 
   selectedBranchRef.current = selectedBranch;
+  selectedTreePathRef.current = selectedTreePath;
   selectedFilePathRef.current = selectedFilePath;
   draftContentRef.current = draftContent;
   persistedContentRef.current = persistedContent;
   draftVersionRef.current = draftVersion;
+
+  const hasValidSelectedBranch =
+    Boolean(selectedBranch) &&
+    (localBranches.length === 0 || localBranches.some((branch) => branch.name === selectedBranch));
+  const activeTreeKey =
+    !branchesLoading && hasValidSelectedBranch ? `${selectedBranch}:${refreshNonce}:${treeReloadNonce}` : undefined;
+  const isTreeReady = Boolean(activeTreeKey) && loadedTreeKey === activeTreeKey;
 
   function applyBranchLists(branches: BranchStatus[]) {
     setLocalBranches(branches);
@@ -340,16 +349,19 @@ export function App() {
   }, [highlightFilePatterns]);
 
   useEffect(() => {
-    if (!selectedBranch || branchesLoading) {
+    if (!activeTreeKey || !selectedBranch) {
       return;
     }
 
     const activeBranch = selectedBranch;
+    const requestTreeKey = activeTreeKey;
     let cancelled = false;
 
     async function loadTree() {
       setTreeLoading(true);
       setDiffFile(null);
+      setDraftContent("");
+      setPersistedContent("");
 
       try {
         const nextTree = await getDiffTree(activeBranch);
@@ -358,20 +370,22 @@ export function App() {
         }
 
         setDiffTree(nextTree);
-        const nextSelectedFilePath = hasFile(nextTree, selectedFilePath)
-          ? selectedFilePath
+        const currentSelectedFilePath = selectedFilePathRef.current;
+        const currentSelectedTreePath = selectedTreePathRef.current;
+        const nextSelectedFilePath = hasFile(nextTree, currentSelectedFilePath)
+          ? currentSelectedFilePath
           : findFirstFile(nextTree);
-        const nextSelectedTreePath = hasNode(nextTree, selectedTreePath)
-          ? selectedTreePath
+        const nextSelectedTreePath = hasNode(nextTree, currentSelectedTreePath)
+          ? currentSelectedTreePath
           : nextSelectedFilePath;
         setSelectedTreePath(nextSelectedTreePath);
         setSelectedFilePath(nextSelectedFilePath);
-        if (nextSelectedFilePath && nextSelectedFilePath === selectedFilePath) {
-          setDiffReloadNonce((current) => current + 1);
-        }
+        setLoadedTreeKey(requestTreeKey);
+        setDiffLoading(Boolean(nextSelectedFilePath));
         setError(undefined);
       } catch (loadError) {
         if (!cancelled) {
+          setDiffLoading(false);
           setError(loadError instanceof Error ? loadError.message : "Failed to load diff tree.");
         }
       } finally {
@@ -386,13 +400,18 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [branchesLoading, selectedBranch, refreshNonce, treeReloadNonce]);
+  }, [activeTreeKey, selectedBranch]);
 
   useEffect(() => {
+    if (!isTreeReady) {
+      return;
+    }
+
     if (!selectedBranch || !selectedFilePath) {
       setDiffFile(null);
       setDraftContent("");
       setPersistedContent("");
+      setDiffLoading(false);
       return;
     }
 
@@ -437,7 +456,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedBranch, selectedFilePath, diffReloadNonce]);
+  }, [isTreeReady, loadedTreeKey, selectedBranch, selectedFilePath]);
 
   useEffect(() => {
     if (!selectedBranch || !selectedFilePath || draftContent === persistedContent) {
@@ -524,7 +543,6 @@ export function App() {
     try {
       await useRemoteVersion(selectedBranch, filePath);
       setTreeReloadNonce((current) => current + 1);
-      setDiffReloadNonce((current) => current + 1);
       setError(undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to use remote version.");
@@ -535,7 +553,6 @@ export function App() {
     try {
       applyBranchLists(await updateLocalBranch(branchName));
       setTreeReloadNonce((current) => current + 1);
-      setDiffReloadNonce((current) => current + 1);
       setError(undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update branch.");
@@ -621,7 +638,7 @@ export function App() {
       <DiffViewerPane
         diffFile={diffFile}
         draftContent={draftContent}
-        loading={diffLoading}
+        loading={diffLoading || treeLoading}
         onDraftChange={handleDraftChange}
         onToggleShowWholeFile={handleToggleShowWholeFile}
         selectedBranch={selectedBranch}

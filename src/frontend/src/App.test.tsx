@@ -292,6 +292,12 @@ describe("App", () => {
       expect(api.getDiffFile).toHaveBeenLastCalledWith("main", "src/b.ts");
     });
     await screen.findByText("old b refresh => new b refresh");
+    expect(api.getDiffFile).toHaveBeenCalledTimes(3);
+    const firstShownAt = diffViewerRenders.states.findIndex((state) => state.hasDiff && !state.loading);
+    expect(firstShownAt).toBeGreaterThanOrEqual(0);
+    expect(
+      diffViewerRenders.states.slice(firstShownAt + 1).filter((state) => !state.loading && !state.hasDiff),
+    ).toEqual([]);
   });
 
   it("falls back to the first available file after refresh when the selection disappears", async () => {
@@ -791,6 +797,9 @@ describe("App", () => {
       expect(window.sessionStorage.getItem("diff-worktree:selected-branch")).toBe("feature/test");
       expect(window.sessionStorage.getItem("diff-worktree:selected-file")).toBe("src/b.ts");
     });
+    expect(api.getDiffTree).toHaveBeenCalledTimes(1);
+    expect(api.getDiffFile).toHaveBeenCalledTimes(1);
+    expect(api.getDiffFile).toHaveBeenCalledWith("feature/test", "src/b.ts");
   });
 
   it("falls back to a valid branch and clears a stale file selection from session storage", async () => {
@@ -822,9 +831,99 @@ describe("App", () => {
       expect(window.sessionStorage.getItem("diff-worktree:selected-branch")).toBe("main");
       expect(window.sessionStorage.getItem("diff-worktree:selected-file")).toBe("src/a.ts");
     });
+    expect(api.getDiffTree).toHaveBeenCalledTimes(1);
+    expect(api.getDiffTree).toHaveBeenCalledWith("main");
+    expect(api.getDiffFile).toHaveBeenCalledTimes(1);
+    expect(api.getDiffFile).toHaveBeenCalledWith("main", "src/a.ts");
   });
 
-  it("updates a behind local branch and refreshes branch state", async () => {
+  it("loads the diff once when switching branches", async () => {
+    api.getBranches.mockResolvedValue(
+      makeBranchLists([
+        makeLocalBranch("main"),
+        makeLocalBranch("feature/other", {
+          isCurrent: false,
+          canDelete: true,
+          lastCommitOid: "def",
+          lastCommitAuthorDate: "2026-03-21T00:00:00Z",
+        }),
+      ]),
+    );
+    api.getDiffTree
+      .mockResolvedValueOnce([
+        { path: "src/a.ts", name: "a.ts", type: "file", changeType: "modified" },
+      ])
+      .mockResolvedValueOnce([
+        { path: "src/b.ts", name: "b.ts", type: "file", changeType: "modified" },
+      ]);
+    api.getDiffFile
+      .mockResolvedValueOnce({
+        path: "src/a.ts",
+        changeType: "modified",
+        language: "ts",
+        left: "old a",
+        right: "new a",
+        isBinary: false,
+        tooLarge: false,
+      })
+      .mockResolvedValueOnce({
+        path: "src/b.ts",
+        changeType: "modified",
+        language: "ts",
+        left: "old b",
+        right: "new b",
+        isBinary: false,
+        tooLarge: false,
+      });
+
+    render(<App />);
+
+    await screen.findByText("old a => new a");
+    await userEvent.click(screen.getByRole("button", { name: "feature/other up to date" }));
+    await screen.findByText("old b => new b");
+
+    expect(api.getDiffFile.mock.calls).toEqual([
+      ["main", "src/a.ts"],
+      ["feature/other", "src/b.ts"],
+    ]);
+  });
+
+  it("loads the diff once after using the remote version of a file", async () => {
+    api.getDiffTree.mockResolvedValue([
+      { path: "src/a.ts", name: "a.ts", type: "file", changeType: "modified" },
+    ]);
+    api.getDiffFile
+      .mockResolvedValueOnce({
+        path: "src/a.ts",
+        changeType: "modified",
+        language: "ts",
+        left: "old a",
+        right: "new a",
+        isBinary: false,
+        tooLarge: false,
+      })
+      .mockResolvedValueOnce({
+        path: "src/a.ts",
+        changeType: "modified",
+        language: "ts",
+        left: "old a",
+        right: "old a",
+        isBinary: false,
+        tooLarge: false,
+      });
+
+    render(<App />);
+
+    await screen.findByText("old a => new a");
+    fireEvent.contextMenu(screen.getByRole("button", { name: "a.ts" }));
+    fireEvent.click(screen.getByText("Use Remote"));
+
+    await screen.findByText("old a => old a");
+    expect(api.useRemoteVersion).toHaveBeenCalledWith("main", "src/a.ts");
+    expect(api.getDiffFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("updates a behind local branch and reloads the selected diff once", async () => {
     api.getBranches.mockResolvedValue(
       makeBranchLists([
         makeLocalBranch("main", {
@@ -836,15 +935,37 @@ describe("App", () => {
       ]),
     );
     api.updateLocalBranch.mockResolvedValue(makeBranchLists([makeLocalBranch("main")]));
-    api.getDiffTree.mockResolvedValue([]);
+    api.getDiffTree.mockResolvedValue([
+      { path: "src/a.ts", name: "a.ts", type: "file", changeType: "modified" },
+    ]);
+    api.getDiffFile
+      .mockResolvedValueOnce({
+        path: "src/a.ts",
+        changeType: "modified",
+        language: "ts",
+        left: "old a",
+        right: "new a",
+        isBinary: false,
+        tooLarge: false,
+      })
+      .mockResolvedValueOnce({
+        path: "src/a.ts",
+        changeType: "modified",
+        language: "ts",
+        left: "updated a",
+        right: "new a",
+        isBinary: false,
+        tooLarge: false,
+      });
 
     render(<App />);
 
+    await screen.findByText("old a => new a");
     await userEvent.click(await screen.findByRole("button", { name: "Update main" }));
 
-    await waitFor(() => {
-      expect(api.updateLocalBranch).toHaveBeenCalledWith("main");
-    });
+    await screen.findByText("updated a => new a");
+    expect(api.updateLocalBranch).toHaveBeenCalledWith("main");
+    expect(api.getDiffFile).toHaveBeenCalledTimes(2);
   });
 
   it("deletes a selected local branch and falls back to the default branch", async () => {

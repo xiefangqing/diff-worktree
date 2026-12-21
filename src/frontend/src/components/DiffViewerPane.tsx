@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { DiffEditor } from "@monaco-editor/react";
 import type { MonacoDiffEditor } from "@monaco-editor/react";
-import { ArrowDown, ArrowUp, ChevronsDownUp, ChevronsUpDown, FileX2, LoaderCircle, PackageX } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronsDownUp, ChevronsUpDown, FileX2, PackageX } from "lucide-react";
 
 import type { DiffFilePayload } from "../types";
 import { normalizeMonacoLanguage } from "./monacoLanguage";
@@ -218,7 +218,6 @@ export function DiffViewerPane({
       <div className="pane-body pane-body-diff">
         {loading ? (
           <EmptyState
-            icon={<LoaderCircle size={16} />}
             message="Loading the selected file diff and editor state."
             title="Building diff preview"
           />
