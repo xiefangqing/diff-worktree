@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from "express";
 
+import { getRequestRepoRoot } from "../repoContext";
 import { normalizeBranchKey } from "../services/commentService";
 import { getReviewHashes } from "../services/diffService";
 import { getCurrentBranch } from "../services/gitService";
@@ -10,9 +11,10 @@ import {
   type UpsertSummaryInput,
 } from "../services/summaryService";
 
-export function registerSummariesRoute(app: Express, repoRoot: string) {
-  app.get("/api/summaries", async (_req: Request, res: Response) => {
+export function registerSummariesRoute(app: Express, defaultRepoRoot: string) {
+  app.get("/api/summaries", async (req: Request, res: Response) => {
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       const currentBranch = normalizeBranchKey(await getCurrentBranch(repoRoot));
       const summaries = listSummaries(repoRoot, currentBranch);
       res.json({ currentBranch, summaries });
@@ -25,6 +27,7 @@ export function registerSummariesRoute(app: Express, repoRoot: string) {
 
   app.post("/api/summaries", async (req: Request, res: Response) => {
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       const currentBranch = normalizeBranchKey(await getCurrentBranch(repoRoot));
       const rawItems: unknown[] = Array.isArray(req.body?.items)
         ? req.body.items
@@ -116,6 +119,7 @@ export function registerSummariesRoute(app: Express, repoRoot: string) {
 
   app.delete("/api/summaries", async (req: Request, res: Response) => {
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       const currentBranch = normalizeBranchKey(await getCurrentBranch(repoRoot));
       const targetPath = typeof req.query.path === "string" && req.query.path ? req.query.path : undefined;
       const cleared = clearSummary(repoRoot, currentBranch, targetPath);

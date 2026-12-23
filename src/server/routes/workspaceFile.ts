@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from "express";
 
+import { getRequestRepoRoot } from "../repoContext";
 import { getReviewHash } from "../services/diffService";
 import {
   listWorkspaceFiles,
@@ -19,10 +20,10 @@ function getWorkspaceReadErrorStatus(message: string): number {
   return 500;
 }
 
-export function registerWorkspaceFileRoute(app: Express, repoRoot: string) {
-  app.get("/api/workspace-files", async (_req: Request, res: Response) => {
+export function registerWorkspaceFileRoute(app: Express, defaultRepoRoot: string) {
+  app.get("/api/workspace-files", async (req: Request, res: Response) => {
     try {
-      const files = await listWorkspaceFiles(repoRoot);
+      const files = await listWorkspaceFiles(getRequestRepoRoot(req, defaultRepoRoot));
       res.json({ files });
     } catch (error) {
       res.status(500).json({
@@ -40,7 +41,7 @@ export function registerWorkspaceFileRoute(app: Express, repoRoot: string) {
     }
 
     try {
-      const payload = await readWorkspaceFile(repoRoot, targetPath);
+      const payload = await readWorkspaceFile(getRequestRepoRoot(req, defaultRepoRoot), targetPath);
       res.json(payload);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to read workspace file.";
@@ -64,6 +65,7 @@ export function registerWorkspaceFileRoute(app: Express, repoRoot: string) {
     }
 
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       const payload = await writeWorkspaceFile(repoRoot, targetPath, content);
       // The tree keys each checkbox on this hash, so the client needs the new one to drop a stale
       // "reviewed" tick without refetching the whole tree.

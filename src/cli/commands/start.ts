@@ -5,6 +5,7 @@ import open from "open";
 import { createServer } from "../../server/createServer";
 import { closeMarkdownPreview } from "../../server/services/markdownPreviewService";
 import { findRepoRoot } from "../../server/services/repoLocator";
+import { recordRecentRepo } from "../../server/services/repoManagerService";
 
 function resolvePort(value?: string): number {
   if (!value) {
@@ -30,11 +31,17 @@ export function registerStartCommand(cli: CAC) {
         throw new Error("No Git repository found from the current directory upward.");
       }
 
+      try {
+        recordRecentRepo(repoRoot);
+      } catch {
+        // Ignore persistence errors so startup still succeeds in read-only environments.
+      }
+
       const app = createServer({ repoRoot });
       const port = resolvePort(options.port ?? process.env.PORT);
 
       const server = await new Promise<Server>((resolve, reject) => {
-        const nextServer = app.listen(port, () => {
+        const nextServer = app.listen(port, "127.0.0.1", () => {
           resolve(nextServer);
         });
 

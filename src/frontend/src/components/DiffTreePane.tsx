@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, MutableRefObject } from "react";
-import { ChevronRight, File, PanelLeftOpen, RefreshCw, Search, Settings2, X } from "lucide-react";
+import { ChevronRight, File, FolderOpen, PanelLeftOpen, RefreshCw, Search, Settings2, X } from "lucide-react";
 
 import type { DiffTreeNode } from "../types";
 import { formatPatternText, matchesHighlightPattern, parsePatternText } from "../utils/highlightPatterns";
@@ -23,6 +23,7 @@ interface DiffTreePaneProps {
   onHighlightFilePatternsChange?: (patterns: string[]) => void;
   onHighlightFilesEnabledChange?: (highlight: boolean) => void;
   onOpenQuickOpen?: () => void;
+  onOpenRepo?: () => void;
   onRefresh?: () => void;
   onSelectFile: (filePath: string) => void;
   onSelectItem?: (node: DiffTreeNode) => void;
@@ -210,6 +211,7 @@ export function DiffTreePane({
   onHighlightFilePatternsChange,
   onHighlightFilesEnabledChange,
   onOpenQuickOpen,
+  onOpenRepo,
   onRefresh,
   onSelectFile,
   onSelectItem,
@@ -451,6 +453,17 @@ export function DiffTreePane({
               type="button"
             >
               <Search aria-hidden="true" size={14} strokeWidth={1.8} />
+            </button>
+          ) : null}
+          {onOpenRepo ? (
+            <button
+              aria-label="Open Git repository"
+              className="ghost-button ghost-button-icon ghost-button-plain pane-header-icon-button"
+              onClick={onOpenRepo}
+              title="Open Git repository (Ctrl+O)"
+              type="button"
+            >
+              <FolderOpen aria-hidden="true" size={14} strokeWidth={1.8} />
             </button>
           ) : null}
         </div>

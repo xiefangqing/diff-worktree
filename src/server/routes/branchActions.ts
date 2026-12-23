@@ -1,12 +1,13 @@
 import type { Express, Request, Response } from "express";
 
+import { getRequestRepoRoot } from "../repoContext";
 import { deleteLocalBranch, refreshBranches, updateLocalBranch } from "../services/gitService";
 
 function badRequest(res: Response, message: string) {
   res.status(400).json({ error: message });
 }
 
-export function registerBranchActionsRoute(app: Express, repoRoot: string) {
+export function registerBranchActionsRoute(app: Express, defaultRepoRoot: string) {
   app.post("/api/branches/local/update", async (req: Request, res: Response) => {
     const branchName = req.body?.branchName;
     if (typeof branchName !== "string" || !branchName) {
@@ -15,6 +16,7 @@ export function registerBranchActionsRoute(app: Express, repoRoot: string) {
     }
 
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       await updateLocalBranch(repoRoot, branchName);
       res.json(await refreshBranches(repoRoot));
     } catch (error) {
@@ -32,6 +34,7 @@ export function registerBranchActionsRoute(app: Express, repoRoot: string) {
     }
 
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       await deleteLocalBranch(repoRoot, branchName);
       res.json(await refreshBranches(repoRoot));
     } catch (error) {

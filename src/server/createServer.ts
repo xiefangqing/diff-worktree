@@ -1,6 +1,7 @@
 import express from "express";
 import type { Express } from "express";
 
+import { createRepoContextMiddleware, getRequestRepoRoot } from "./repoContext";
 import { registerBranchActionsRoute } from "./routes/branchActions";
 import { registerBranchesRoute } from "./routes/branches";
 import { registerCommentsRoute } from "./routes/comments";
@@ -8,6 +9,7 @@ import { registerDiffFileRoute } from "./routes/diffFile";
 import { registerDiffTreeRoute } from "./routes/diffTree";
 import { registerMarkdownPreviewRoute } from "./routes/markdownPreview";
 import { registerRefreshRoute } from "./routes/refresh";
+import { registerReposRoute } from "./routes/repos";
 import { registerRepoSummaryRoute } from "./routes/repoSummary";
 import { registerReviewRoute } from "./routes/review";
 import { registerSummariesRoute } from "./routes/summaries";
@@ -25,10 +27,16 @@ export function createServer(context: ServerContext): Express {
 
   app.use(express.json());
 
-  app.get("/api/health", (_req, res) => {
+  // Repository switcher & directory listing routes must stay reachable even when the
+  // client currently holds a stale/deleted repoRoot in its URL or header.
+  registerReposRoute(app, context.repoRoot);
+
+  app.use("/api", createRepoContextMiddleware(context.repoRoot));
+
+  app.get("/api/health", (req, res) => {
     res.json({
       ok: true,
-      repoRoot: context.repoRoot,
+      repoRoot: getRequestRepoRoot(req, context.repoRoot),
     });
   });
 

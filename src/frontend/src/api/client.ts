@@ -3,18 +3,57 @@ import type {
   CreateCommentPayload,
   DiffFilePayload,
   DiffTreeNode,
+  DirectoryListPayload,
   FileSummaryEntry,
+  OpenRepoResponse,
+  PickRepoResponse,
+  RecentRepoEntry,
   RepoSummary,
   ReviewComment,
   UpdateCommentPayload,
   WorkspaceFilePayload,
 } from "../types";
 
+const REPO_ROOT_HEADER = "x-repo-root";
+
+let activeRepoRoot: string | undefined;
+
+export class ApiError extends Error {
+  status: number;
+  selectedPath?: string;
+
+  constructor(message: string, status: number, selectedPath?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.selectedPath = selectedPath;
+  }
+}
+
+export function setActiveRepoRoot(repoRoot: string | undefined) {
+  activeRepoRoot = repoRoot?.trim() ? repoRoot.trim() : undefined;
+}
+
+export function getActiveRepoRoot(): string | undefined {
+  return activeRepoRoot;
+}
+
 async function requestJson<T>(input: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(input, init);
+  const headers = new Headers(init?.headers);
+  if (activeRepoRoot && !headers.has(REPO_ROOT_HEADER)) {
+    headers.set(REPO_ROOT_HEADER, encodeURIComponent(activeRepoRoot));
+  }
+
+  const response = await fetch(input, { ...init, headers });
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error ?? `Request failed: ${response.status}`);
+    const body = (await response.json().catch(() => null)) as
+      | { error?: string; selectedPath?: string }
+      | null;
+    throw new ApiError(
+      body?.error ?? `Request failed: ${response.status}`,
+      response.status,
+      body?.selectedPath,
+    );
   }
 
   return response.json() as Promise<T>;
@@ -140,4 +179,36 @@ export function previewMarkdown(data: { path: string }) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(data),
   });
+}
+
+export function getRecentRepos() {
+  return requestJson<{ repos: RecentRepoEntry[]; defaultRepoRoot: string }>("/api/repos/recent");
+}
+
+export function openRepo(data: { path: string }) {
+  return requestJson<OpenRepoResponse>("/api/repos/open", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export function removeRecentRepo(data: { path: string }) {
+  return requestJson<{ repos: RecentRepoEntry[] }>("/api/repos/recent", {
+    method: "DELETE",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(data),
+  });
+}
+
+export function pickRepo(data?: { initialDir?: string }) {
+  return requestJson<PickRepoResponse>("/api/repos/pick", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(data ?? {}),
+  });
+}
+
+export function listDirectories(data: { path: string }) {
+  return requestJson<DirectoryListPayload>(`/api/fs/dirs?path=${encodeURIComponent(data.path)}`);
 }

@@ -14,6 +14,7 @@
 - **Review progress**: mark files as reviewed; the reviewed state automatically invalidates when file content changes.
 - **File highlight rules**: highlight important files with glob or directory patterns (defaults to `CLAUDE.md`, `AGENTS.md`, `docs/`), supporting `./` and repo-root-prefixed paths.
 - **Quick open any file (`Ctrl+P` / `Cmd+P`)**: fuzzy-search all non-ignored repository files and preview unchanged files in a read-only Monaco Editor, or jump straight to the diff for changed files.
+- **Switch Git repositories (`Ctrl+O` / `Cmd+O`)**: switch to another local Git repository directly from the UI without restarting the CLI, with recent repository history, path input with directory completion, native OS folder picker, and URL `?repo=` syncing for multi-tab isolation.
 - **Structured review comments**: add line, multi-line selection, file-level, and overall review comments with anchor-based relocation after edits, resolve/reopen workflow, and one-click `Copy Prompt` export for AI coding agents. Persisted per repository and branch.
 - **Cached file change summaries (`Alt+S`)**: display cached per-file change summaries with automatic staleness detection via review hash, plus single-file and batch AI prompt generation and CLI import.
 - **Markdown preview**: click `Preview` on any non-deleted `.md` file (in diff or read-only mode) to save pending edits and launch `@xiefangqing/md-preview` locally; preview processes are cleaned up when the server exits.
@@ -82,10 +83,11 @@ diff-worktree summary --clear
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl+O` / `Cmd+O` | Open or switch to another local Git repository |
 | `Ctrl+P` / `Cmd+P` | Open quick file search across the repository |
 | `Alt+S` | Toggle cached change summary banner for the active diff file |
 | `Ctrl+Enter` / `Cmd+Enter` | Submit new or edited review comment |
-| `Esc` | Close quick open modal or cancel comment editor |
+| `Esc` | Close modal or cancel comment editor |
 
 ## Workflow
 

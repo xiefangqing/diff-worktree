@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from "express";
 
+import { getRequestRepoRoot } from "../repoContext";
 import { openMarkdownPreview } from "../services/markdownPreviewService";
 
 function getMarkdownPreviewErrorStatus(message: string): number {
@@ -14,7 +15,7 @@ function getMarkdownPreviewErrorStatus(message: string): number {
   return 500;
 }
 
-export function registerMarkdownPreviewRoute(app: Express, repoRoot: string) {
+export function registerMarkdownPreviewRoute(app: Express, defaultRepoRoot: string) {
   app.post("/api/markdown-preview", async (req: Request, res: Response) => {
     const targetPath = req.body?.path;
 
@@ -24,7 +25,7 @@ export function registerMarkdownPreviewRoute(app: Express, repoRoot: string) {
     }
 
     try {
-      const payload = await openMarkdownPreview(repoRoot, targetPath);
+      const payload = await openMarkdownPreview(getRequestRepoRoot(req, defaultRepoRoot), targetPath);
       res.json({ ok: true, ...payload });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to preview Markdown file.";

@@ -1,8 +1,9 @@
 import type { Express, Request, Response } from "express";
 
+import { getRequestRepoRoot } from "../repoContext";
 import { useRemoteVersion } from "../services/gitService";
 
-export function registerUseRemoteRoute(app: Express, repoRoot: string) {
+export function registerUseRemoteRoute(app: Express, defaultRepoRoot: string) {
   app.post("/api/use-remote", async (req: Request, res: Response) => {
     const baseBranch = req.body?.baseBranch;
     const targetPath = req.body?.path;
@@ -18,7 +19,7 @@ export function registerUseRemoteRoute(app: Express, repoRoot: string) {
     }
 
     try {
-      await useRemoteVersion(repoRoot, baseBranch, targetPath);
+      await useRemoteVersion(getRequestRepoRoot(req, defaultRepoRoot), baseBranch, targetPath);
       res.json({ ok: true });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to use remote version.";

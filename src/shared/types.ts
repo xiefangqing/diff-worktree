@@ -101,3 +101,33 @@ export interface FileSummaryEntry {
   baseBranch?: string;
   updatedAt: string;
 }
+
+export interface RecentRepoEntry {
+  path: string;
+  name: string;
+  lastOpenedAt: string;
+  exists: boolean;
+}
+
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  isGitRepo: boolean;
+}
+
+export interface DirectoryListPayload {
+  baseDir: string;
+  entries: DirectoryEntry[];
+}
+
+export interface OpenRepoResponse {
+  summary: RepoSummary;
+  repos: RecentRepoEntry[];
+}
+
+export interface PickRepoResponse {
+  cancelled: boolean;
+  path?: string;
+  summary?: RepoSummary;
+  repos?: RecentRepoEntry[];
+}

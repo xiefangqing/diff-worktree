@@ -1,8 +1,9 @@
 import type { Express, Request, Response } from "express";
 
+import { getRequestRepoRoot } from "../repoContext";
 import { getDiffFile } from "../services/diffService";
 
-export function registerDiffFileRoute(app: Express, repoRoot: string) {
+export function registerDiffFileRoute(app: Express, defaultRepoRoot: string) {
   app.get("/api/diff-file", async (req: Request, res: Response) => {
     const baseBranch = req.query.baseBranch;
     const targetPath = req.query.path;
@@ -18,7 +19,7 @@ export function registerDiffFileRoute(app: Express, repoRoot: string) {
     }
 
     try {
-      const payload = await getDiffFile(repoRoot, baseBranch, targetPath);
+      const payload = await getDiffFile(getRequestRepoRoot(req, defaultRepoRoot), baseBranch, targetPath);
       res.json(payload);
     } catch (error) {
       res.status(500).json({

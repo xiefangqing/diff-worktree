@@ -1,6 +1,7 @@
 import type { Express, Request, Response } from "express";
 
 import type { DiffTreeNode } from "../../shared/types";
+import { getRequestRepoRoot } from "../repoContext";
 import { listDiffTree } from "../services/diffService";
 import { getReviewedMap } from "../services/reviewService";
 
@@ -14,7 +15,7 @@ function markReviewed(nodes: DiffTreeNode[], reviewedMap: Record<string, string>
   }
 }
 
-export function registerDiffTreeRoute(app: Express, repoRoot: string) {
+export function registerDiffTreeRoute(app: Express, defaultRepoRoot: string) {
   app.get("/api/diff-tree", async (req: Request, res: Response) => {
     const baseBranch = req.query.baseBranch;
     if (typeof baseBranch !== "string" || !baseBranch) {
@@ -23,6 +24,7 @@ export function registerDiffTreeRoute(app: Express, repoRoot: string) {
     }
 
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       const tree = await listDiffTree(repoRoot, baseBranch);
       markReviewed(tree, getReviewedMap(repoRoot));
       res.json({ tree });

@@ -1,5 +1,5 @@
 import type { BranchStatus } from "./../types";
-import { PanelLeftClose, RefreshCw, Trash2 } from "lucide-react";
+import { FolderOpen, PanelLeftClose, RefreshCw, Trash2 } from "lucide-react";
 
 import { formatDisplayPath } from "../utils/displayPath";
 
@@ -10,6 +10,7 @@ interface BranchPaneProps {
   repoRoot?: string;
   selectedBranch?: string;
   onClose?: () => void;
+  onOpenRepo?: () => void;
   onSelectBranch: (branchName: string) => void;
   onUpdateLocalBranch: (branchName: string) => void;
   onDeleteLocalBranch: (branchName: string) => void;
@@ -110,6 +111,7 @@ export function BranchPane({
   repoRoot,
   selectedBranch,
   onClose,
+  onOpenRepo,
   onSelectBranch,
   onUpdateLocalBranch,
   onDeleteLocalBranch,
@@ -120,17 +122,30 @@ export function BranchPane({
     <section className="pane">
       <header className="pane-header">
         <span>Target</span>
-        {onClose ? (
+        {onClose || onOpenRepo ? (
           <div className="pane-actions">
-            <button
-              aria-label="Hide target branches"
-              className="ghost-button ghost-button-icon ghost-button-plain"
-              onClick={onClose}
-              title="Hide target branches"
-              type="button"
-            >
-              <PanelLeftClose aria-hidden="true" size={14} strokeWidth={1.8} />
-            </button>
+            {onOpenRepo ? (
+              <button
+                aria-label="Switch Git repository"
+                className="ghost-button ghost-button-icon ghost-button-plain"
+                onClick={onOpenRepo}
+                title="Switch Git repository (Ctrl+O)"
+                type="button"
+              >
+                <FolderOpen aria-hidden="true" size={14} strokeWidth={1.8} />
+              </button>
+            ) : null}
+            {onClose ? (
+              <button
+                aria-label="Hide target branches"
+                className="ghost-button ghost-button-icon ghost-button-plain"
+                onClick={onClose}
+                title="Hide target branches"
+                type="button"
+              >
+                <PanelLeftClose aria-hidden="true" size={14} strokeWidth={1.8} />
+              </button>
+            ) : null}
           </div>
         ) : null}
       </header>

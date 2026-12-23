@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from "express";
 
+import { getRequestRepoRoot } from "../repoContext";
 import {
   clearComments,
   createComment,
@@ -10,9 +11,10 @@ import {
 } from "../services/commentService";
 import { getCurrentBranch } from "../services/gitService";
 
-export function registerCommentsRoute(app: Express, repoRoot: string) {
-  app.get("/api/comments", async (_req: Request, res: Response) => {
+export function registerCommentsRoute(app: Express, defaultRepoRoot: string) {
+  app.get("/api/comments", async (req: Request, res: Response) => {
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       const currentBranch = normalizeBranchKey(await getCurrentBranch(repoRoot));
       const comments = listComments(repoRoot, currentBranch);
       res.json({ currentBranch, comments });
@@ -25,6 +27,7 @@ export function registerCommentsRoute(app: Express, repoRoot: string) {
 
   app.post("/api/comments", async (req: Request, res: Response) => {
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       const currentBranch = normalizeBranchKey(await getCurrentBranch(repoRoot));
       const comment = createComment(repoRoot, currentBranch, req.body);
       res.status(201).json({ comment });
@@ -59,6 +62,7 @@ export function registerCommentsRoute(app: Express, repoRoot: string) {
     }
 
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       const currentBranch = normalizeBranchKey(await getCurrentBranch(repoRoot));
       const comment = updateComment(repoRoot, currentBranch, id, { body, resolved });
       if (!comment) {
@@ -74,8 +78,9 @@ export function registerCommentsRoute(app: Express, repoRoot: string) {
     }
   });
 
-  app.delete("/api/comments", async (_req: Request, res: Response) => {
+  app.delete("/api/comments", async (req: Request, res: Response) => {
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       const currentBranch = normalizeBranchKey(await getCurrentBranch(repoRoot));
       const clearedCount = clearComments(repoRoot, currentBranch);
       res.json({ ok: true, clearedCount });
@@ -90,6 +95,7 @@ export function registerCommentsRoute(app: Express, repoRoot: string) {
     const id = req.params.id;
 
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       const currentBranch = normalizeBranchKey(await getCurrentBranch(repoRoot));
       const removed = deleteComment(repoRoot, currentBranch, id);
       if (!removed) {

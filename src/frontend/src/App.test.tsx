@@ -28,6 +28,12 @@ const api = vi.hoisted(() => ({
   updateLocalBranch: vi.fn(),
   deleteLocalBranch: vi.fn(),
   useRemoteVersion: vi.fn(),
+  getRecentRepos: vi.fn(),
+  openRepo: vi.fn(),
+  removeRecentRepo: vi.fn(),
+  pickRepo: vi.fn(),
+  listDirectories: vi.fn(),
+  setActiveRepoRoot: vi.fn(),
 }));
 
 vi.mock("./api/client", () => api);
@@ -171,6 +177,20 @@ describe("App", () => {
       isBinary: false,
       tooLarge: false,
     });
+    api.getRecentRepos.mockResolvedValue({
+      defaultRepoRoot: "/repo",
+      repos: [
+        {
+          path: "/repo",
+          name: "repo",
+          lastOpenedAt: "2026-12-23T00:00:00Z",
+          exists: true,
+        },
+      ],
+    });
+    api.listDirectories.mockResolvedValue({ baseDir: "/", entries: [] });
+    api.removeRecentRepo.mockResolvedValue({ repos: [] });
+    api.pickRepo.mockResolvedValue({ cancelled: true });
     vi.spyOn(window, "confirm").mockReturnValue(true);
   });
 
@@ -179,6 +199,7 @@ describe("App", () => {
     vi.useRealTimers();
     window.sessionStorage.clear();
     window.localStorage.clear();
+    window.history.replaceState(null, "", "/");
     vi.restoreAllMocks();
     vi.resetAllMocks();
   });
@@ -1369,6 +1390,193 @@ describe("App", () => {
     await userEvent.click(screen.getByRole("button", { name: "Open any file" }));
     await waitFor(() => {
       expect(api.getWorkspaceFiles).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("opens another Git repository via Ctrl+O, flushes pending draft, and reloads repository state", async () => {
+    api.getDiffTree
+      .mockResolvedValueOnce([
+        { path: "src/a.ts", name: "a.ts", type: "file", changeType: "modified" },
+      ])
+      .mockResolvedValueOnce([
+        { path: "src/b.ts", name: "b.ts", type: "file", changeType: "added" },
+      ]);
+    api.getDiffFile
+      .mockResolvedValueOnce({
+        path: "src/a.ts",
+        changeType: "modified",
+        language: "ts",
+        left: "old-a",
+        right: "new-a",
+        isBinary: false,
+        tooLarge: false,
+      })
+      .mockResolvedValueOnce({
+        path: "src/b.ts",
+        changeType: "added",
+        language: "ts",
+        left: "",
+        right: "repo-b-content",
+        isBinary: false,
+        tooLarge: false,
+      });
+    api.getRecentRepos.mockResolvedValue({
+      defaultRepoRoot: "/repo",
+      repos: [
+        {
+          path: "/repo",
+          name: "repo",
+          lastOpenedAt: "2026-12-23T01:00:00Z",
+          exists: true,
+        },
+        {
+          path: "/repo-b",
+          name: "repo-b",
+          lastOpenedAt: "2026-12-22T01:00:00Z",
+          exists: true,
+        },
+      ],
+    });
+    api.openRepo.mockResolvedValue({
+      summary: {
+        repoRoot: "/repo-b",
+        homeDir: "/Users/diamondyuan",
+        currentBranch: "develop",
+        defaultSelectedBranch: "develop",
+      },
+      repos: [
+        {
+          path: "/repo-b",
+          name: "repo-b",
+          lastOpenedAt: "2026-12-23T02:00:00Z",
+          exists: true,
+        },
+      ],
+    });
+    api.getBranches
+      .mockResolvedValueOnce(makeBranchLists([makeLocalBranch("main")]))
+      .mockResolvedValueOnce(makeBranchLists([makeLocalBranch("develop", { isCurrent: true })]));
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("diff-editor")).toHaveTextContent("old-a => new-a");
+    });
+
+    // Edit the current file so there is an unsaved draft before switching repositories.
+    fireEvent.change(screen.getByTestId("draft-input-proxy"), { target: { value: "unsaved-a" } });
+
+    fireEvent.keyDown(window, { key: "o", ctrlKey: true });
+
+    const repoInput = await screen.findByLabelText("输入或搜索 Git 仓库路径");
+    await waitFor(() => {
+      expect(api.getRecentRepos).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.change(repoInput, { target: { value: "repo-b" } });
+    fireEvent.keyDown(repoInput, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(api.openRepo).toHaveBeenCalledWith({ path: "/repo-b" });
+    });
+    await waitFor(() => {
+      expect(api.saveWorkspaceFile).toHaveBeenCalledWith("main", "src/a.ts", "unsaved-a");
+    });
+    expect(api.setActiveRepoRoot).toHaveBeenCalledWith("/repo-b");
+    expect(new URLSearchParams(window.location.search).get("repo")).toBe("/repo-b");
+    await waitFor(() => {
+      expect(screen.getByTestId("diff-editor")).toHaveTextContent("=> repo-b-content");
+    });
+    expect(document.title).toBe("审查：repo-b");
+  });
+
+  it("falls back to the default repository when URL ?repo= is invalid without loading stale branches first", async () => {
+    window.history.replaceState(null, "", "/?repo=%2Fdeleted-repo");
+
+    api.getRepoSummary
+      .mockRejectedValueOnce(new Error("Directory not found: /deleted-repo"))
+      .mockResolvedValueOnce({
+        repoRoot: "/default-repo",
+        homeDir: "/Users/diamondyuan",
+        currentBranch: "main",
+        defaultSelectedBranch: "main",
+      });
+    api.getBranches.mockResolvedValueOnce(makeBranchLists([makeLocalBranch("main")]));
+    api.getDiffTree.mockResolvedValueOnce([]);
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(api.getRepoSummary).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(api.getBranches).toHaveBeenCalledTimes(1);
+    });
+    expect(api.setActiveRepoRoot).toHaveBeenNthCalledWith(1, "/deleted-repo");
+    expect(api.setActiveRepoRoot).toHaveBeenNthCalledWith(2, undefined);
+    expect(window.location.search).toBe("");
+    expect(screen.getByText("Directory not found: /deleted-repo")).toBeInTheDocument();
+  });
+
+  it("ignores out-of-order popstate responses and restores default repository when navigating back to bare URL", async () => {
+    window.history.replaceState(null, "", "/?repo=%2Frepo-b");
+
+    api.getRepoSummary
+      .mockResolvedValueOnce({
+        repoRoot: "/repo-b",
+        homeDir: "/Users/diamondyuan",
+        currentBranch: "develop",
+        defaultSelectedBranch: "develop",
+      })
+      .mockResolvedValueOnce({
+        repoRoot: "/repo-default",
+        homeDir: "/Users/diamondyuan",
+        currentBranch: "main",
+        defaultSelectedBranch: "main",
+      });
+    api.getBranches
+      .mockResolvedValueOnce(makeBranchLists([makeLocalBranch("develop", { isCurrent: true })]))
+      .mockResolvedValueOnce(makeBranchLists([makeLocalBranch("main", { isCurrent: true })]));
+    api.getDiffTree.mockResolvedValue([]);
+
+    let resolveSlowRepoC: ((value: unknown) => void) | undefined;
+    api.openRepo.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowRepoC = resolve;
+        }),
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(document.title).toBe("审查：repo-b");
+    });
+
+    // Rapid back/forward: first popstate asks for /repo-c (slow), second navigates back to bare URL (default).
+    window.history.replaceState(null, "", "/?repo=%2Frepo-c");
+    fireEvent(window, new PopStateEvent("popstate"));
+
+    window.history.replaceState(null, "", "/");
+    fireEvent(window, new PopStateEvent("popstate"));
+
+    await waitFor(() => {
+      expect(document.title).toBe("审查：repo-default");
+    });
+
+    // Stale /repo-c response arrives late and must be ignored.
+    resolveSlowRepoC?.({
+      summary: {
+        repoRoot: "/repo-c",
+        homeDir: "/Users/diamondyuan",
+        currentBranch: "stale",
+        defaultSelectedBranch: "stale",
+      },
+      repos: [],
+    });
+
+    await waitFor(() => {
+      expect(document.title).toBe("审查：repo-default");
     });
   });
 

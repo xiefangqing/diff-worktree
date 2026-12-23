@@ -1,8 +1,9 @@
 import type { Express, Request, Response } from "express";
 
+import { getRequestRepoRoot } from "../repoContext";
 import { clearReviewed, setReviewed } from "../services/reviewService";
 
-export function registerReviewRoute(app: Express, repoRoot: string) {
+export function registerReviewRoute(app: Express, defaultRepoRoot: string) {
   app.post("/api/review", (req: Request, res: Response) => {
     const targetPath = req.body?.path;
     const reviewed = req.body?.reviewed;
@@ -19,6 +20,7 @@ export function registerReviewRoute(app: Express, repoRoot: string) {
     }
 
     try {
+      const repoRoot = getRequestRepoRoot(req, defaultRepoRoot);
       if (reviewed) {
         setReviewed(repoRoot, targetPath, reviewHash);
       } else {

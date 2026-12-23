@@ -9,13 +9,19 @@ import {
   getComments,
   getDiffFile,
   getDiffTree,
+  getRecentRepos,
   getRepoSummary,
   getSummaries,
   getWorkspaceFile,
   getWorkspaceFiles,
+  listDirectories,
+  openRepo,
+  pickRepo,
   previewMarkdown,
   refreshRepo,
+  removeRecentRepo,
   saveWorkspaceFile,
+  setActiveRepoRoot,
   setReviewState,
   updateComment,
   updateLocalBranch,
@@ -26,6 +32,7 @@ import { CommentPanel } from "./components/CommentPanel";
 import { DiffTreePane } from "./components/DiffTreePane";
 import { DiffViewerPane } from "./components/DiffViewerPane";
 import type { JumpTarget } from "./components/DiffViewerPane";
+import { OpenRepoModal } from "./components/OpenRepoModal";
 import { QuickOpenModal } from "./components/QuickOpenModal";
 import type {
   BranchStatus,
@@ -33,6 +40,7 @@ import type {
   DiffFilePayload,
   DiffTreeNode,
   FileSummaryEntry,
+  RecentRepoEntry,
   RepoSummary,
   ReviewComment,
   WorkspaceFilePayload,
@@ -47,6 +55,53 @@ const LOCAL_SHOW_WHOLE_FILE_KEY = "diff-worktree:show-whole-file";
 const LOCAL_HIGHLIGHT_FILES_ENABLED_KEY = "diff-worktree:highlight-files-enabled";
 const LOCAL_HIGHLIGHT_FILE_PATTERNS_KEY = "diff-worktree:highlight-file-patterns";
 const LEGACY_LOCAL_HIGHLIGHT_TEST_FILES_KEY = "diff-worktree:highlight-test-files";
+const URL_REPO_QUERY_PARAM = "repo";
+
+function readRepoFromUrl(): string | undefined {
+  if (typeof window === "undefined") {
+    return undefined;
+  }
+
+  try {
+    const value = new URLSearchParams(window.location.search).get(URL_REPO_QUERY_PARAM);
+    return value?.trim() ? value.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeRepoToUrl(
+  repoRoot: string | undefined,
+  defaultRepoRoot: string | undefined,
+  mode: "push" | "replace" = "push",
+) {
+  if (typeof window === "undefined" || typeof window.history === "undefined") {
+    return;
+  }
+
+  try {
+    const url = new URL(window.location.href);
+    if (!repoRoot || (defaultRepoRoot && repoRoot === defaultRepoRoot)) {
+      url.searchParams.delete(URL_REPO_QUERY_PARAM);
+    } else {
+      url.searchParams.set(URL_REPO_QUERY_PARAM, repoRoot);
+    }
+
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl === currentUrl) {
+      return;
+    }
+
+    if (mode === "push") {
+      window.history.pushState(null, "", nextUrl);
+    } else {
+      window.history.replaceState(null, "", nextUrl);
+    }
+  } catch {
+    // Ignore history API failures and keep the app functional.
+  }
+}
 
 function readSessionValue(key: string): string | undefined {
   if (typeof window === "undefined") {
@@ -313,6 +368,14 @@ export function App() {
   const [viewingWorkspacePath, setViewingWorkspacePath] = useState<string>();
   const [workspaceFile, setWorkspaceFile] = useState<WorkspaceFilePayload | null>(null);
   const [workspaceFileLoading, setWorkspaceFileLoading] = useState(false);
+  const [repoSwitchNonce, setRepoSwitchNonce] = useState(0);
+  const [repoContextReady, setRepoContextReady] = useState(() => !readRepoFromUrl());
+  const [openRepoOpen, setOpenRepoOpen] = useState(false);
+  const [recentRepos, setRecentRepos] = useState<RecentRepoEntry[]>([]);
+  const [recentReposLoading, setRecentReposLoading] = useState(false);
+  const [openRepoSubmitting, setOpenRepoSubmitting] = useState(false);
+  const [openRepoPicking, setOpenRepoPicking] = useState(false);
+  const [openRepoError, setOpenRepoError] = useState<string>();
 
   const unresolvedCommentCounts = useMemo(() => countUnresolvedByFile(comments), [comments]);
   const changedFilePaths = useMemo(() => collectFilePaths(diffTree), [diffTree]);
@@ -332,7 +395,16 @@ export function App() {
   const persistedContentRef = useRef("");
   const draftVersionRef = useRef(0);
   const commentPanelDismissedRef = useRef(false);
+  const summaryRef = useRef<RepoSummary | null>(null);
+  const defaultRepoRootRef = useRef<string | undefined>(undefined);
+  const popStateSeqRef = useRef(0);
+  const preservedErrorRef = useRef<string | undefined>(undefined);
 
+  function clearTransientError() {
+    setError((current) => (preservedErrorRef.current && current === preservedErrorRef.current ? current : undefined));
+  }
+
+  summaryRef.current = summary;
   selectedBranchRef.current = selectedBranch;
   selectedTreePathRef.current = selectedTreePath;
   selectedFilePathRef.current = selectedFilePath;
@@ -344,7 +416,9 @@ export function App() {
     Boolean(selectedBranch) &&
     (localBranches.length === 0 || localBranches.some((branch) => branch.name === selectedBranch));
   const activeTreeKey =
-    !branchesLoading && hasValidSelectedBranch ? `${selectedBranch}:${refreshNonce}:${treeReloadNonce}` : undefined;
+    !branchesLoading && hasValidSelectedBranch
+      ? `${summary?.repoRoot ?? ""}:${selectedBranch}:${refreshNonce}:${treeReloadNonce}:${repoSwitchNonce}`
+      : undefined;
   const isTreeReady = Boolean(activeTreeKey) && loadedTreeKey === activeTreeKey;
 
   function applyBranchLists(branches: BranchStatus[]) {
@@ -355,19 +429,57 @@ export function App() {
     let cancelled = false;
 
     async function loadInitial() {
+      const urlRepo = readRepoFromUrl();
+      if (urlRepo) {
+        setActiveRepoRoot(urlRepo);
+      }
+
       try {
         const repoSummary = await getRepoSummary();
         if (cancelled) {
           return;
         }
 
+        if (!urlRepo) {
+          defaultRepoRootRef.current = repoSummary.repoRoot;
+        } else {
+          setActiveRepoRoot(repoSummary.repoRoot);
+          writeRepoToUrl(repoSummary.repoRoot, defaultRepoRootRef.current, "replace");
+        }
         setSummary(repoSummary);
         setSelectedBranch((current) => current ?? repoSummary.defaultSelectedBranch);
         setError(undefined);
+        setRepoContextReady(true);
       } catch (loadError) {
-        if (!cancelled) {
-          setError(loadError instanceof Error ? loadError.message : "Failed to load repository summary.");
+        if (cancelled) {
+          return;
         }
+
+        const firstMessage =
+          loadError instanceof Error ? loadError.message : "Failed to load repository summary.";
+        if (urlRepo) {
+          setActiveRepoRoot(undefined);
+          writeRepoToUrl(undefined, undefined, "replace");
+          try {
+            const fallbackSummary = await getRepoSummary();
+            if (cancelled) {
+              return;
+            }
+            defaultRepoRootRef.current = fallbackSummary.repoRoot;
+            setSummary(fallbackSummary);
+            setSelectedBranch((current) => current ?? fallbackSummary.defaultSelectedBranch);
+            setBranchesLoading(true);
+            preservedErrorRef.current = firstMessage;
+            setRepoContextReady(true);
+            setError(firstMessage);
+            return;
+          } catch {
+            // Fall through and report the original error.
+          }
+        }
+
+        setRepoContextReady(true);
+        setError(firstMessage);
       }
     }
 
@@ -388,6 +500,10 @@ export function App() {
   }, [summary]);
 
   useEffect(() => {
+    if (!repoContextReady) {
+      return;
+    }
+
     let cancelled = false;
 
     async function loadBranches() {
@@ -395,7 +511,7 @@ export function App() {
         const branches = await getBranches();
         if (!cancelled) {
           applyBranchLists(branches);
-          setError(undefined);
+          clearTransientError();
         }
       } catch (loadError) {
         if (!cancelled) {
@@ -413,9 +529,13 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [repoContextReady, repoSwitchNonce]);
 
   useEffect(() => {
+    if (!repoContextReady) {
+      return;
+    }
+
     let cancelled = false;
 
     async function loadCommentsAndSummaries() {
@@ -446,7 +566,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [refreshNonce]);
+  }, [repoContextReady, refreshNonce, repoSwitchNonce]);
 
   useEffect(() => {
     if (branchesLoading || localBranches.length === 0) {
@@ -523,7 +643,7 @@ export function App() {
         setSelectedFilePath(nextSelectedFilePath);
         setLoadedTreeKey(requestTreeKey);
         setDiffLoading(Boolean(nextSelectedFilePath));
-        setError(undefined);
+        clearTransientError();
       } catch (loadError) {
         if (!cancelled) {
           setDiffLoading(false);
@@ -683,6 +803,7 @@ export function App() {
   }, [viewingWorkspacePath, refreshNonce]);
 
   async function handleOpenQuickOpen() {
+    setOpenRepoOpen(false);
     setQuickOpenOpen(true);
 
     if (workspaceFiles !== null || workspaceFilesLoading) {
@@ -703,25 +824,240 @@ export function App() {
     }
   }
 
+  async function flushPendingDraftBeforeRepoSwitch() {
+    const activeBranch = selectedBranchRef.current;
+    const activeFilePath = selectedFilePathRef.current;
+    const currentDraft = draftContentRef.current;
+    const currentPersisted = persistedContentRef.current;
+
+    if (!activeBranch || !activeFilePath || currentDraft === currentPersisted) {
+      return;
+    }
+
+    await saveWorkspaceFile(activeBranch, activeFilePath, currentDraft);
+    persistedContentRef.current = currentDraft;
+    setPersistedContent(currentDraft);
+  }
+
+  async function switchToRepository(
+    nextSummary: RepoSummary,
+    options: { pushHistory?: boolean } = {},
+  ) {
+    if (summaryRef.current?.repoRoot === nextSummary.repoRoot) {
+      setOpenRepoOpen(false);
+      setOpenRepoError(undefined);
+      return;
+    }
+
+    await flushPendingDraftBeforeRepoSwitch();
+
+    setActiveRepoRoot(nextSummary.repoRoot);
+    if (options.pushHistory !== false) {
+      writeRepoToUrl(nextSummary.repoRoot, defaultRepoRootRef.current, "push");
+    }
+
+    writeSessionValue(SESSION_SELECTED_BRANCH_KEY, undefined);
+    writeSessionValue(SESSION_SELECTED_FILE_KEY, undefined);
+
+    setSummary(nextSummary);
+    setSelectedBranch(nextSummary.defaultSelectedBranch);
+    setLocalBranches([]);
+    setBranchesLoading(true);
+    setDiffTree([]);
+    setSelectedTreePath(undefined);
+    setSelectedFilePath(undefined);
+    setDiffFile(null);
+    setDraftContent("");
+    setPersistedContent("");
+    setDraftVersion(0);
+    setLoadedTreeKey(undefined);
+    setDiffLoading(false);
+    setTreeLoading(false);
+    setComments([]);
+    setFileSummaries({});
+    setFocusedCommentId(undefined);
+    setJumpTarget(null);
+    commentPanelDismissedRef.current = false;
+    setCommentPanelOpen(false);
+    setWorkspaceFiles(null);
+    setWorkspaceFilesError(undefined);
+    setViewingWorkspacePath(undefined);
+    setWorkspaceFile(null);
+    setWorkspaceFileLoading(false);
+    setQuickOpenOpen(false);
+    setOpenRepoOpen(false);
+    setOpenRepoError(undefined);
+    preservedErrorRef.current = undefined;
+    setError(undefined);
+    setRepoSwitchNonce((current) => current + 1);
+  }
+
+  async function handleOpenRepoModal() {
+    setQuickOpenOpen(false);
+    setOpenRepoOpen(true);
+    setOpenRepoError(undefined);
+    setRecentReposLoading(true);
+
+    try {
+      const payload = await getRecentRepos();
+      if (payload.defaultRepoRoot && !defaultRepoRootRef.current) {
+        defaultRepoRootRef.current = payload.defaultRepoRoot;
+      }
+      setRecentRepos(payload.repos);
+    } catch (loadError) {
+      setOpenRepoError(
+        loadError instanceof Error ? loadError.message : "Failed to load recent repositories.",
+      );
+    } finally {
+      setRecentReposLoading(false);
+    }
+  }
+
+  async function handleOpenRepoPath(targetPath: string) {
+    popStateSeqRef.current += 1;
+    setOpenRepoSubmitting(true);
+    setOpenRepoError(undefined);
+
+    try {
+      const payload = await openRepo({ path: targetPath });
+      setRecentRepos(payload.repos);
+      await switchToRepository(payload.summary);
+    } catch (openError) {
+      setOpenRepoError(
+        openError instanceof Error ? openError.message : "Failed to open Git repository.",
+      );
+    } finally {
+      setOpenRepoSubmitting(false);
+    }
+  }
+
+  async function handlePickRepoFolder(): Promise<{ selectedPath?: string } | void> {
+    popStateSeqRef.current += 1;
+    setOpenRepoPicking(true);
+    setOpenRepoError(undefined);
+
+    try {
+      const payload = await pickRepo({ initialDir: summaryRef.current?.repoRoot });
+      if (payload.cancelled) {
+        return;
+      }
+
+      if (payload.repos) {
+        setRecentRepos(payload.repos);
+      }
+
+      if (payload.summary) {
+        await switchToRepository(payload.summary);
+      }
+    } catch (pickError) {
+      const message =
+        pickError instanceof Error ? pickError.message : "Failed to open native folder picker.";
+      setOpenRepoError(message);
+
+      if (
+        pickError &&
+        typeof pickError === "object" &&
+        "selectedPath" in pickError &&
+        typeof pickError.selectedPath === "string"
+      ) {
+        return { selectedPath: pickError.selectedPath };
+      }
+    } finally {
+      setOpenRepoPicking(false);
+    }
+  }
+
+  async function handleRemoveRecentRepo(targetPath: string) {
+    try {
+      const payload = await removeRecentRepo({ path: targetPath });
+      setRecentRepos(payload.repos);
+    } catch (removeError) {
+      setOpenRepoError(
+        removeError instanceof Error ? removeError.message : "Failed to remove recent repository.",
+      );
+    }
+  }
+
   const openQuickOpenRef = useRef(handleOpenQuickOpen);
   openQuickOpenRef.current = handleOpenQuickOpen;
+  const openRepoModalRef = useRef(handleOpenRepoModal);
+  openRepoModalRef.current = handleOpenRepoModal;
+  const switchToRepositoryRef = useRef(switchToRepository);
+  switchToRepositoryRef.current = switchToRepository;
 
   useEffect(() => {
     function handleGlobalKeyDown(event: KeyboardEvent) {
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === "p"
-      ) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
+        return;
+      }
+
+      const lowerKey = event.key.toLowerCase();
+      if (lowerKey === "p") {
         event.preventDefault();
         void openQuickOpenRef.current();
+        return;
+      }
+
+      if (lowerKey === "o") {
+        event.preventDefault();
+        void openRepoModalRef.current();
       }
     }
 
     window.addEventListener("keydown", handleGlobalKeyDown);
     return () => {
       window.removeEventListener("keydown", handleGlobalKeyDown);
+    };
+  }, []);
+
+  useEffect(() => {
+    function handlePopState() {
+      const seq = popStateSeqRef.current + 1;
+      popStateSeqRef.current = seq;
+      const urlRepo = readRepoFromUrl();
+      const targetRepo = urlRepo ?? defaultRepoRootRef.current;
+      if (targetRepo && targetRepo === summaryRef.current?.repoRoot) {
+        return;
+      }
+
+      void (async () => {
+        try {
+          let nextSummary: RepoSummary;
+          if (targetRepo) {
+            const payload = await openRepo({ path: targetRepo });
+            nextSummary = payload.summary;
+          } else {
+            const previousRepoRoot = summaryRef.current?.repoRoot;
+            setActiveRepoRoot(undefined);
+            try {
+              nextSummary = await getRepoSummary();
+              defaultRepoRootRef.current = nextSummary.repoRoot;
+            } finally {
+              // Restore until switchToRepository flushes any pending draft on the previous repo.
+              setActiveRepoRoot(previousRepoRoot);
+            }
+          }
+
+          if (seq !== popStateSeqRef.current) {
+            return;
+          }
+
+          await switchToRepositoryRef.current(nextSummary, { pushHistory: false });
+        } catch (popError) {
+          if (seq !== popStateSeqRef.current) {
+            return;
+          }
+
+          setError(
+            popError instanceof Error ? popError.message : "Failed to switch repository.",
+          );
+        }
+      })();
+    }
+
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
     };
   }, []);
 
@@ -732,6 +1068,7 @@ export function App() {
       applyBranchLists(await refreshRepo());
       setWorkspaceFiles(null);
       setRefreshNonce((current) => current + 1);
+      preservedErrorRef.current = undefined;
       setError(undefined);
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : "Failed to refresh repository state.");
@@ -1053,6 +1390,7 @@ export function App() {
           loading={branchesLoading}
           onClose={() => setBranchPaneOpen(false)}
           onDeleteLocalBranch={handleDeleteLocalBranch}
+          onOpenRepo={() => void handleOpenRepoModal()}
           onSelectBranch={handleSelectBranch}
           onUpdateLocalBranch={handleUpdateLocalBranch}
           repoRoot={summary?.repoRoot}
@@ -1060,6 +1398,7 @@ export function App() {
         />
       ) : null}
       <DiffTreePane
+        key={`tree:${repoSwitchNonce}`}
         branchPaneOpen={branchPaneOpen}
         defaultHighlightFilePatterns={DEFAULT_HIGHLIGHT_FILE_PATTERNS}
         highlightFilePatterns={highlightFilePatterns}
@@ -1070,6 +1409,7 @@ export function App() {
         onHighlightFilePatternsChange={setHighlightFilePatterns}
         onHighlightFilesEnabledChange={setHighlightFilesEnabled}
         onOpenQuickOpen={() => void handleOpenQuickOpen()}
+        onOpenRepo={() => void handleOpenRepoModal()}
         onRefresh={handleRefresh}
         onSelectFile={handleSelectFile}
         onSelectItem={handleSelectTreeItem}
@@ -1085,6 +1425,7 @@ export function App() {
         unresolvedCommentCounts={unresolvedCommentCounts}
       />
       <DiffViewerPane
+        key={`viewer:${repoSwitchNonce}`}
         commentPanelOpen={commentPanelOpen}
         comments={comments}
         currentReviewHash={currentFileReviewHash}
@@ -1135,6 +1476,21 @@ export function App() {
         onClose={() => setQuickOpenOpen(false)}
         onSelectFile={handleQuickOpenSelect}
         open={quickOpenOpen}
+      />
+      <OpenRepoModal
+        currentRepoRoot={summary?.repoRoot}
+        error={openRepoError}
+        homeDir={summary?.homeDir}
+        onClose={() => setOpenRepoOpen(false)}
+        onListDirectories={(rawPath) => listDirectories({ path: rawPath })}
+        onOpenPath={handleOpenRepoPath}
+        onPickFolder={handlePickRepoFolder}
+        onRemoveRecent={handleRemoveRecentRepo}
+        open={openRepoOpen}
+        opening={openRepoSubmitting}
+        picking={openRepoPicking}
+        recentLoading={recentReposLoading}
+        recentRepos={recentRepos}
       />
       {error ? <div className="global-error">{error}</div> : null}
     </main>
